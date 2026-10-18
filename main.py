@@ -38,16 +38,18 @@ from core.process_guard import init_process_guard
 from core.worker import BoardTrackingWorker, CaptureWorker, EngineWorker
 from ui.control_panel import ControlPanelUI
 from ui.overlay import OverlayUI
+from ui.secondary_board import SecondaryBoardUI
 
 
 class AppCoordinator(QObject):
-    def __init__(self, capture, tracker, engine, overlay, panel):
+    def __init__(self, capture, tracker, engine, overlay, panel, secondary_board=None):
         super().__init__()
         self.capture = capture
         self.tracker = tracker
         self.engine = engine
         self.overlay = overlay
         self.panel = panel
+        self.secondary_board = secondary_board
         self.current_revision = -1
         self.current_fen = None
         self.orientation = capture.orientation
@@ -59,6 +61,9 @@ class AppCoordinator(QObject):
         self.current_revision = revision
         self.current_fen = fen
         self.overlay.clear_moves()
+        if self.secondary_board:
+            self.secondary_board.update_board(fen, self.orientation)
+            self.secondary_board.clear_moves()
 
         try:
             board = chess.Board(fen)
@@ -78,9 +83,13 @@ class AppCoordinator(QObject):
 
         if not is_my_turn:
             self.panel.set_status("Đang đợi đối thủ đi...", True)
+            if self.secondary_board:
+                self.secondary_board.set_status("Đang đợi đối thủ đi...", board.turn)
             return
 
         self.panel.set_status("Đến lượt bạn — đang tính gợi ý...", True)
+        if self.secondary_board:
+            self.secondary_board.set_status("Đến lượt bạn — đang tính gợi ý...", board.turn)
         self.engine.submit(revision, fen)
 
     @pyqtSlot(int, list)
@@ -97,7 +106,13 @@ class AppCoordinator(QObject):
                 self.capture.square_center(move[2:4]),
                 item.get("score", ""),
             ))
-        self.overlay.update_moves(drawing)
+        if self.panel.config.get("draw_on_main_board", True):
+            self.overlay.update_moves(drawing)
+        else:
+            self.overlay.clear_moves()
+
+        if self.secondary_board:
+            self.secondary_board.update_analysis(revision, moves)
 
     @pyqtSlot(dict)
     def on_settings_changed(self, config: dict) -> None:
@@ -121,11 +136,15 @@ class AppCoordinator(QObject):
             self.orientation = config["board_orientation"]
             self.selected_side = config["selected_side"]
             self.tracker.update_side_and_orientation(self.selected_side, self.orientation)
+            if self.secondary_board:
+                self.secondary_board.set_orientation(self.orientation)
         self.engine.update_settings(
             config["threads"], config["multipv"], config["engine_time_ms"]
         )
         if geometry_changed:
             self.overlay.clear_moves()
+            if self.secondary_board:
+                self.secondary_board.clear_moves()
         elif self.current_fen and self.current_revision != -1:
             self.on_board_updated(self.current_revision, self.current_fen)
 
@@ -134,6 +153,8 @@ class AppCoordinator(QObject):
         self.orientation = side
         self.selected_side = side
         self.panel.apply_detected_side(side)
+        if self.secondary_board:
+            self.secondary_board.set_orientation(side)
 
 
 def main() -> int:
@@ -168,27 +189,79 @@ def main() -> int:
 
     panel = ControlPanelUI(config)
     panel.show()
-    coordinator = AppCoordinator(capture, tracker, engine, overlay, panel)
+    secondary_board = SecondaryBoardUI(config, control_panel=panel)
+    secondary_board.align_below(panel)
+    if config.get("secondary_board", {}).get("enabled", False):
+        secondary_board.show()
+        panel.set_secondary_board_active(True)
+
+    def on_secondary_board_visibility_changed(visible: bool) -> None:
+        panel.set_secondary_board_active(visible)
+        if "secondary_board" not in config:
+            config["secondary_board"] = {}
+        config["secondary_board"]["enabled"] = visible
+        save_config(config)
+
+    def on_secondary_board_always_on_top_changed(checked: bool) -> None:
+        if "secondary_board" not in config:
+            config["secondary_board"] = {}
+        config["secondary_board"]["always_on_top"] = checked
+        save_config(config)
+
+    secondary_board.visibility_changed.connect(on_secondary_board_visibility_changed)
+    secondary_board.always_on_top_changed.connect(on_secondary_board_always_on_top_changed)
+
+    coordinator = AppCoordinator(capture, tracker, engine, overlay, panel, secondary_board)
 
     tracker.board_updated.connect(coordinator.on_board_updated, Qt.QueuedConnection)
     tracker.orientation_detected.connect(coordinator.on_orientation_detected, Qt.QueuedConnection)
     tracker.status_changed.connect(panel.set_status, Qt.QueuedConnection)
+    tracker.status_changed.connect(secondary_board.on_tracker_status, Qt.QueuedConnection)
     tracker.clear_overlay.connect(overlay.clear_moves, Qt.QueuedConnection)
+    tracker.clear_overlay.connect(secondary_board.clear_moves, Qt.QueuedConnection)
     engine.analysis_ready.connect(coordinator.on_analysis_ready, Qt.QueuedConnection)
     engine.engine_error.connect(lambda message: panel.set_status("Lỗi Stockfish: " + message, False))
     engine.engine_error.connect(overlay.clear_moves)
+    engine.engine_error.connect(secondary_board.clear_moves)
     capture_worker.capture_error.connect(lambda message: panel.set_status("Lỗi capture: " + message, False))
     capture_worker.capture_error.connect(overlay.clear_moves)
+    capture_worker.capture_error.connect(secondary_board.clear_moves)
 
     panel.resync_requested.connect(tracker.request_resync)
     panel.pause_changed.connect(tracker.set_paused)
     panel.settings_changed.connect(coordinator.on_settings_changed)
+    panel.secondary_board_requested.connect(secondary_board.toggle_visibility)
     panel.exit_requested.connect(app.quit)
+
+    secondary_board_was_visible = False
+
+    def toggle_all_visibility() -> None:
+        nonlocal secondary_board_was_visible
+        is_any_visible = panel.isVisible() or secondary_board.isVisible()
+        if is_any_visible:
+            secondary_board_was_visible = secondary_board.isVisible()
+            panel.hide()
+            panel._set_console_visible(False)
+            if secondary_board.isVisible():
+                secondary_board.hide()
+        else:
+            panel.show()
+            panel.raise_()
+            panel.activateWindow()
+            panel._set_console_visible(True)
+            if secondary_board_was_visible:
+                secondary_board.show()
+                secondary_board.raise_()
+                secondary_board.activateWindow()
+
+    panel.toggle_visibility_requested.connect(toggle_all_visibility)
+    secondary_board.toggle_visibility_requested.connect(toggle_all_visibility)
     hotkey_worker = GlobalHotkeyListener()
     hotkey_worker.preset_requested.connect(panel.switch_preset, Qt.QueuedConnection)
     hotkey_worker.resync_requested.connect(panel.trigger_resync, Qt.QueuedConnection)
     hotkey_worker.pause_toggled.connect(panel.toggle_pause, Qt.QueuedConnection)
-    hotkey_worker.toggle_visibility_requested.connect(panel.toggle_visibility, Qt.QueuedConnection)
+    hotkey_worker.toggle_visibility_requested.connect(toggle_all_visibility, Qt.QueuedConnection)
+    hotkey_worker.secondary_board_toggled.connect(secondary_board.toggle_visibility, Qt.QueuedConnection)
 
     engine.start()
     tracker.start()
@@ -205,6 +278,7 @@ def main() -> int:
     tracker.wait(1500)
     engine.wait(3000)
     overlay.close()
+    secondary_board.close_permanently()
     return exit_code
 
 

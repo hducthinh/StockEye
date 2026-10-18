@@ -3,3 +3,6 @@ engine/
 config.json
 templates/
 error.txt
+.pytest_cache/
+dist/
+build/

@@ -33,6 +33,15 @@ DEFAULT_CONFIG = {
     "multipv": 3,
     "draw_on_main_board": True,
     "suggest_for": "mine",
+    "secondary_board": {
+        "enabled": False,
+        "theme": "green",
+        "show_arrows": True,
+        "show_eval_bar": True,
+        "show_movelist": True,
+        "always_on_top": True,
+        "auto_orientation": True,
+    },
 }
 
 
@@ -107,6 +116,9 @@ def _migrate(raw: dict) -> dict:
         time_ms = min(20, round(float(raw.get("time_limit", 0.02)) * 1000))
     cfg["engine_time_ms"] = max(10, min(50, time_ms))
     cfg["draw_on_main_board"] = bool(raw.get("draw_on_main_board", True))
+    raw_sb = raw.get("secondary_board")
+    if isinstance(raw_sb, dict):
+        cfg["secondary_board"].update(raw_sb)
     for key in (
         "capture_fps", "pixel_diff_threshold", "square_change_threshold",
         "recognition_threshold", "recognition_margin",
@@ -133,6 +145,25 @@ def validate_config(cfg: dict) -> dict:
             result[key] = "white"
     if result.get("suggest_for") not in {"mine", "both", "white", "black"}:
         result["suggest_for"] = "mine"
+
+    sb = deepcopy(DEFAULT_CONFIG["secondary_board"])
+    raw_sb = cfg.get("secondary_board")
+    if isinstance(raw_sb, dict):
+        if "enabled" in raw_sb:
+            sb["enabled"] = bool(raw_sb["enabled"])
+        if "theme" in raw_sb and raw_sb["theme"] in {"green", "wood", "dark", "blue"}:
+            sb["theme"] = str(raw_sb["theme"])
+        if "show_arrows" in raw_sb:
+            sb["show_arrows"] = bool(raw_sb["show_arrows"])
+        if "show_eval_bar" in raw_sb:
+            sb["show_eval_bar"] = bool(raw_sb["show_eval_bar"])
+        if "show_movelist" in raw_sb:
+            sb["show_movelist"] = bool(raw_sb["show_movelist"])
+        if "always_on_top" in raw_sb:
+            sb["always_on_top"] = bool(raw_sb["always_on_top"])
+        if "auto_orientation" in raw_sb:
+            sb["auto_orientation"] = bool(raw_sb["auto_orientation"])
+    result["secondary_board"] = sb
     required = {"left", "top", "width", "height"}
     presets = deepcopy(DEFAULT_CONFIG["board_presets"])
     raw_presets = cfg.get("board_presets")

@@ -15,6 +15,8 @@ class ControlPanelUI(QWidget):
     resync_requested = pyqtSignal()
     pause_changed = pyqtSignal(bool)
     settings_changed = pyqtSignal(dict)
+    secondary_board_requested = pyqtSignal()
+    toggle_visibility_requested = pyqtSignal()
     exit_requested = pyqtSignal()
 
     def __init__(self, config: dict):
@@ -99,6 +101,12 @@ class ControlPanelUI(QWidget):
         buttons.addWidget(self.pause_button)
         layout.addLayout(buttons)
 
+        self.secondary_board_button = QPushButton("📺 BÀN CỜ PHỤ [8] (SHARE MÀN HÌNH)")
+        self.secondary_board_button.setStyleSheet(
+            "background:#00897b;color:white;font-weight:bold;padding:8px;font-size:11px;border-radius:3px;"
+        )
+        layout.addWidget(self.secondary_board_button)
+
         self.hide_button = QPushButton("ẨN GIAO DIỆN [7] (GỢI Ý VẪN HOẠT ĐỘNG)")
         self.hide_button.setStyleSheet(
             "background:#37474f;color:#eceff1;font-weight:bold;padding:6px;font-size:11px;border-radius:3px;"
@@ -107,7 +115,8 @@ class ControlPanelUI(QWidget):
 
         self.resync_button.clicked.connect(self._resync)
         self.pause_button.clicked.connect(self._toggle_pause)
-        self.hide_button.clicked.connect(self.toggle_visibility)
+        self.secondary_board_button.clicked.connect(self.trigger_secondary_board)
+        self.hide_button.clicked.connect(self.trigger_toggle_visibility)
         self.btn_preset_standard.clicked.connect(lambda: self.switch_preset("standard"))
         self.btn_preset_puzzle.clicked.connect(lambda: self.switch_preset("puzzle"))
         self.board_preset.currentIndexChanged.connect(self._on_preset_changed)
@@ -131,7 +140,28 @@ class ControlPanelUI(QWidget):
         self.shortcut_6.activated.connect(lambda: self.switch_preset("puzzle"))
 
         self.shortcut_7 = QShortcut(QKeySequence("7"), self)
-        self.shortcut_7.activated.connect(self.toggle_visibility)
+        self.shortcut_7.activated.connect(self.trigger_toggle_visibility)
+
+        self.shortcut_8 = QShortcut(QKeySequence("8"), self)
+        self.shortcut_8.activated.connect(self.trigger_secondary_board)
+
+    def trigger_toggle_visibility(self) -> None:
+        self.toggle_visibility_requested.emit()
+
+    def trigger_secondary_board(self) -> None:
+        self.secondary_board_requested.emit()
+
+    def set_secondary_board_active(self, active: bool) -> None:
+        if active:
+            self.secondary_board_button.setText("📺 BÀN CỜ PHỤ [8] (ĐANG BẬT)")
+            self.secondary_board_button.setStyleSheet(
+                "background:#004d40;color:#80cbc4;font-weight:bold;padding:8px;font-size:11px;border-radius:3px;border:1px solid #26a69a;"
+            )
+        else:
+            self.secondary_board_button.setText("📺 BÀN CỜ PHỤ [8] (SHARE MÀN HÌNH)")
+            self.secondary_board_button.setStyleSheet(
+                "background:#00897b;color:white;font-weight:bold;padding:8px;font-size:11px;border-radius:3px;"
+            )
 
     def toggle_visibility(self) -> None:
         """Ẩn/hiện toàn bộ giao diện tool và cửa sổ console, trong khi gợi ý nước đi vẫn tiếp tục hoạt động."""

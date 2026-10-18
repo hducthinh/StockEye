@@ -9,12 +9,14 @@ VK_KEY_4 = 0x34
 VK_KEY_5 = 0x35
 VK_KEY_6 = 0x36
 VK_KEY_7 = 0x37
+VK_KEY_8 = 0x38
 
 VK_NUMPAD_3 = 0x63
 VK_NUMPAD_4 = 0x64
 VK_NUMPAD_5 = 0x65
 VK_NUMPAD_6 = 0x66
 VK_NUMPAD_7 = 0x67
+VK_NUMPAD_8 = 0x68
 
 
 class GlobalHotkeyListener(QThread):
@@ -25,11 +27,13 @@ class GlobalHotkeyListener(QThread):
     - Key 5: preset_requested("standard")
     - Key 6: preset_requested("puzzle")
     - Key 7: toggle_visibility_requested
+    - Key 8: secondary_board_toggled
     """
     resync_requested = pyqtSignal()
     pause_toggled = pyqtSignal()
     preset_requested = pyqtSignal(str)
     toggle_visibility_requested = pyqtSignal()
+    secondary_board_toggled = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -50,7 +54,8 @@ class GlobalHotkeyListener(QThread):
         prev_5 = False
         prev_6 = False
         prev_7 = False
-        last_trigger_times = {3: 0.0, 4: 0.0, 5: 0.0, 6: 0.0, 7: 0.0}
+        prev_8 = False
+        last_trigger_times = {3: 0.0, 4: 0.0, 5: 0.0, 6: 0.0, 7: 0.0, 8: 0.0}
         debounce_sec = 0.35
 
         while self._running:
@@ -80,6 +85,11 @@ class GlobalHotkeyListener(QThread):
                     (user32.GetAsyncKeyState(VK_KEY_7) & 0x8000)
                     or (user32.GetAsyncKeyState(VK_NUMPAD_7) & 0x8000)
                 )
+                # Key 8 check (Toggle Secondary Board)
+                down_8 = bool(
+                    (user32.GetAsyncKeyState(VK_KEY_8) & 0x8000)
+                    or (user32.GetAsyncKeyState(VK_NUMPAD_8) & 0x8000)
+                )
 
                 now = time.monotonic()
                 if down_3 and not prev_3:
@@ -102,12 +112,17 @@ class GlobalHotkeyListener(QThread):
                     if now - last_trigger_times[7] >= debounce_sec:
                         last_trigger_times[7] = now
                         self.toggle_visibility_requested.emit()
+                elif down_8 and not prev_8:
+                    if now - last_trigger_times[8] >= debounce_sec:
+                        last_trigger_times[8] = now
+                        self.secondary_board_toggled.emit()
 
                 prev_3 = down_3
                 prev_4 = down_4
                 prev_5 = down_5
                 prev_6 = down_6
                 prev_7 = down_7
+                prev_8 = down_8
 
             except Exception:
                 pass

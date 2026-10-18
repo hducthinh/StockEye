@@ -18,6 +18,41 @@ PIECE_TO_FEN = {
 }
 
 
+def ensure_royal_templates(target_dir: Path) -> None:
+    """Tự động tạo mẫu đối lập cho 4 quân Vua/Hậu nếu thiếu trong thư mục templates."""
+    empty_l_path = target_dir / "empty_light.png"
+    empty_d_path = target_dir / "empty_dark.png"
+    if not empty_l_path.exists() or not empty_d_path.exists():
+        return
+    empty_l = cv2.imread(str(empty_l_path))
+    empty_d = cv2.imread(str(empty_d_path))
+    if empty_l is None or empty_d is None:
+        return
+
+    def _synth_opp(src_name: str, src_bg: np.ndarray, dst_bg: np.ndarray, dst_name: str) -> None:
+        src_path = target_dir / src_name
+        dst_path = target_dir / dst_name
+        if not src_path.exists() or dst_path.exists():
+            return
+        src_img = cv2.imread(str(src_path))
+        if src_img is None:
+            return
+        h_p, w_p = src_img.shape[:2]
+        s_bg = cv2.resize(src_bg, (w_p, h_p))
+        d_bg = cv2.resize(dst_bg, (w_p, h_p))
+        diff_max = np.max(cv2.absdiff(src_img, s_bg), axis=2)
+        mask = (diff_max > 18).astype(np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        res = d_bg.copy()
+        res[mask > 0] = src_img[mask > 0]
+        cv2.imwrite(str(dst_path), res)
+
+    _synth_opp("bk_0_4.png", empty_l, empty_d, "bk_0_3.png")
+    _synth_opp("bq_0_3.png", empty_d, empty_l, "bq_0_4.png")
+    _synth_opp("wk_7_4.png", empty_d, empty_l, "wk_7_3.png")
+    _synth_opp("wq_7_3.png", empty_l, empty_d, "wq_7_4.png")
+
+
 @dataclass(frozen=True)
 class RecognitionResult:
     board_fen: str | None
@@ -25,6 +60,7 @@ class RecognitionResult:
     unknown_squares: tuple[str, ...]
     error: str | None = None
     orientation: str | None = None
+    ambiguous_options: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 class BoardCapture:
@@ -147,6 +183,7 @@ class TemplateRecognizer:
         target_dir = self.directory
         if not any(target_dir.glob("*.png")):
             target_dir = templates_dir("standard")
+        ensure_royal_templates(target_dir)
         for path_str in glob.glob(str(target_dir / "*.png")):
             piece_type = Path(path_str).name.lower()[:2]
             if piece_type not in PIECE_TO_FEN:
@@ -209,13 +246,19 @@ class TemplateRecognizer:
         return 0.6 * color_score + 0.4 * edge_score
 
     def classify_square(self, square: np.ndarray) -> tuple[str | None, float, bool]:
+        piece_type, conf, amb, _ = self.classify_square_details(square)
+        return piece_type, conf, amb
+
+    def classify_square_details(
+        self, square: np.ndarray
+    ) -> tuple[str | None, float, bool, list[tuple[str, float]]]:
         candidate = self._normalized_square(square)
         edges = cv2.Canny(cv2.cvtColor(candidate, cv2.COLOR_BGR2GRAY), 50, 140)
         edge_ratio = float(cv2.countNonZero(edges)) / edges.size
         # The calibrated Neo theme has flat empty squares; every piece template is
         # comfortably above 7% edge coverage, so this separates occupancy first.
         if edge_ratio < 0.035:
-            return None, 1.0, False
+            return None, 1.0, False, []
 
         scores: list[tuple[str, float]] = []
         for piece_type, variants in self.templates.items():
@@ -223,28 +266,47 @@ class TemplateRecognizer:
             scores.append((piece_type, best))
         scores.sort(key=lambda item: item[1], reverse=True)
         if not scores or scores[0][1] < self.threshold:
-            return None, float(scores[0][1]) if scores else 0.0, False
-        ambiguous = bool(len(scores) > 1 and scores[0][1] - scores[1][1] < self.ambiguity_margin)
-        return scores[0][0], float(scores[0][1]), ambiguous
+            return None, float(scores[0][1]) if scores else 0.0, False, []
 
-    def _scan_screen(self, image: np.ndarray) -> tuple[list[tuple[int, int, str]], list[float], list[tuple[int, int]]]:
+        ambiguous = bool(len(scores) > 1 and scores[0][1] - scores[1][1] < self.ambiguity_margin)
+        top_score = scores[0][1]
+        cand_margin = max(0.045, self.ambiguity_margin * 4.0)
+        close_cands = [
+            (pt, sc) for pt, sc in scores
+            if sc >= self.threshold and (top_score - sc) <= cand_margin
+        ]
+        return scores[0][0], float(top_score), ambiguous, close_cands
+
+    def _scan_screen(
+        self, image: np.ndarray
+    ) -> tuple[
+        list[tuple[int, int, str]],
+        list[float],
+        list[tuple[int, int]],
+        dict[tuple[int, int], list[tuple[str, float]]],
+    ]:
         if not self.ready:
-            return [], [], []
+            return [], [], [], {}
         height, width = image.shape[:2]
         pieces: list[tuple[int, int, str]] = []
         confidences: list[float] = []
         unknown_cells: list[tuple[int, int]] = []
+        ambiguous_candidates: dict[tuple[int, int], list[tuple[str, float]]] = {}
         for row in range(8):
             for col in range(8):
                 x1, x2 = round(col * width / 8), round((col + 1) * width / 8)
                 y1, y2 = round(row * height / 8), round((row + 1) * height / 8)
-                piece_type, confidence, ambiguous = self.classify_square(image[y1:y2, x1:x2])
+                piece_type, confidence, ambiguous, close_cands = self.classify_square_details(
+                    image[y1:y2, x1:x2]
+                )
                 if piece_type:
                     pieces.append((row, col, PIECE_TO_FEN[piece_type]))
                     confidences.append(confidence)
                 if ambiguous:
                     unknown_cells.append((row, col))
-        return pieces, confidences, unknown_cells
+                if len(close_cands) > 1 or ambiguous:
+                    ambiguous_candidates[(row, col)] = close_cands
+        return pieces, confidences, unknown_cells, ambiguous_candidates
 
     @staticmethod
     def _infer_orientation(pieces: list[tuple[int, int, str]]) -> str | None:
@@ -272,7 +334,8 @@ class TemplateRecognizer:
         pieces: list[tuple[int, int, str]],
         unknown_cells: list[tuple[int, int]],
         orientation: str,
-    ) -> tuple[str, tuple[str, ...]]:
+        ambiguous_candidates: dict[tuple[int, int], list[tuple[str, float]]] | None = None,
+    ) -> tuple[str, tuple[str, ...], tuple[tuple[str, tuple[str, ...]], ...]]:
         board = [["" for _ in range(8)] for _ in range(8)]
         unknown = []
         for row, col, piece in pieces:
@@ -283,6 +346,21 @@ class TemplateRecognizer:
             actual_row = 7 - row if orientation == "black" else row
             actual_col = 7 - col if orientation == "black" else col
             unknown.append(chr(ord("a") + actual_col) + str(8 - actual_row))
+
+        ambiguous_options: list[tuple[str, tuple[str, ...]]] = []
+        if ambiguous_candidates:
+            for (row, col), cands in ambiguous_candidates.items():
+                actual_row = 7 - row if orientation == "black" else row
+                actual_col = 7 - col if orientation == "black" else col
+                sq_name = chr(ord("a") + actual_col) + str(8 - actual_row)
+                symbols: list[str] = []
+                for pt, _ in cands:
+                    fen_sym = PIECE_TO_FEN.get(pt)
+                    if fen_sym and fen_sym not in symbols:
+                        symbols.append(fen_sym)
+                if symbols:
+                    ambiguous_options.append((sq_name, tuple(symbols)))
+
         rows = []
         for row in board:
             encoded, empty = "", 0
@@ -297,30 +375,31 @@ class TemplateRecognizer:
             if empty:
                 encoded += str(empty)
             rows.append(encoded)
-        return "/".join(rows), tuple(unknown)
+        return "/".join(rows), tuple(unknown), tuple(ambiguous_options)
 
     def recognize_board(self, image: np.ndarray, orientation: str) -> RecognitionResult:
         if not self.ready:
             return RecognitionResult(None, 0.0, (), "Thiếu template quân cờ", orientation)
-        pieces, confidences, unknown_cells = self._scan_screen(image)
-        board_fen, unknown = self._encode_scan(pieces, unknown_cells, orientation)
+        pieces, confidences, unknown_cells, amb_cands = self._scan_screen(image)
+        board_fen, unknown, amb_opts = self._encode_scan(pieces, unknown_cells, orientation, amb_cands)
         return RecognitionResult(
             board_fen, min(confidences) if confidences else 0.0,
-            unknown, None, orientation,
+            unknown, None, orientation, amb_opts,
         )
 
     def recognize_board_auto(self, image: np.ndarray) -> RecognitionResult:
         if not self.ready:
             return RecognitionResult(None, 0.0, (), "Thiếu template quân cờ", None)
-        pieces, confidences, unknown_cells = self._scan_screen(image)
+        pieces, confidences, unknown_cells, amb_cands = self._scan_screen(image)
         orientation = self._infer_orientation(pieces)
         if orientation is None:
             return RecognitionResult(
                 None, min(confidences) if confidences else 0.0, (),
                 "Không xác định chắc chắn được màu quân ở phía dưới", None,
             )
-        board_fen, unknown = self._encode_scan(pieces, unknown_cells, orientation)
+        board_fen, unknown, amb_opts = self._encode_scan(pieces, unknown_cells, orientation, amb_cands)
         return RecognitionResult(
             board_fen, min(confidences) if confidences else 0.0,
-            unknown, None, orientation,
+            unknown, None, orientation, amb_opts,
         )
+

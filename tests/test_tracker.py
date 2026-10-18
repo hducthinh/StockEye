@@ -115,3 +115,44 @@ def test_resync_opening_multi_moves_reconstructs_turn_and_castling():
     assert state.board.has_kingside_castling_rights(chess.WHITE)
     assert state.board.has_kingside_castling_rights(chess.BLACK)
 
+
+def test_resync_resolves_ambiguous_squares():
+    state = BoardState("white")
+    # Base FEN has b on g8 and b on h8 (Black king is missing because of ambiguity)
+    fen_amb = "r5bb/b1p2p1p/p2p3B/4p3/1p5r/8/1P1Q1PPK/R4R2"
+    rec = RecognitionResult(
+        fen_amb,
+        0.70,
+        ("g8", "h8"),
+        None,
+        "white",
+        (("g8", ("r", "b")), ("h8", ("k", "b", "q"))),
+    )
+    ok, msg = state.resync(rec)
+    assert ok
+    assert "Tự sửa ô chưa chắc chắn" in msg
+    assert state.board.is_valid()
+    assert state.board.piece_at(chess.G8) == chess.Piece(chess.ROOK, chess.BLACK)
+    assert state.board.piece_at(chess.H8) == chess.Piece(chess.KING, chess.BLACK)
+    assert state.board.turn == chess.WHITE
+    assert [m.uci() for m in state.board.legal_moves] == ["h2g1"]
+
+
+def test_resync_recovers_missing_king():
+    state = BoardState("white")
+    # Missing black king, no ambiguous options provided
+    fen_no_king = "r5rb/b1p2p1p/p2p3B/4p3/1p5r/8/1P1Q1PPK/R4R2"
+    rec = RecognitionResult(
+        fen_no_king,
+        0.70,
+        ("h8",),
+        None,
+        "white",
+        (),
+    )
+    ok, msg = state.resync(rec)
+    assert ok
+    assert state.board.is_valid()
+    assert state.board.king(chess.BLACK) is not None
+
+

@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import logging
 import os
 import subprocess
 import sys
@@ -9,6 +8,9 @@ import chess.engine
 
 from core.config import engine_path
 from core.process_guard import register_engine_pid, unregister_engine_pid
+
+# Ẩn các cảnh báo dòng trống vô hại từ Stockfish (Unexpected engine output: '')
+logging.getLogger("chess.engine").setLevel(logging.ERROR)
 
 
 class ChessEngine:
