@@ -152,3 +152,57 @@ def test_preset_quick_buttons_and_switch_preset(monkeypatch):
     assert panel.isVisible() is True
 
     panel.close()
+
+
+def test_flip_orientation_and_lock(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(control_panel_module, "save_config", lambda cfg: dict(cfg))
+    config = {
+        "board_orientation": "white",
+        "selected_side": "white",
+        "engine_time_ms": 20,
+        "multipv": 3,
+        "lock_orientation": False,
+        "permanent_lock_orientation": False,
+    }
+    panel = ControlPanelUI(config)
+    flipped = []
+    panel.flip_orientation_requested.connect(lambda side: flipped.append(side))
+
+    assert panel.orientation.currentData() == "white"
+    assert panel.lock_orientation_cb.isChecked() is False
+
+    # 1. Trigger flip orientation (Key 9) - flips and temporarily locks
+    panel.trigger_flip_orientation()
+    app.processEvents()
+
+    assert panel.orientation.currentData() == "black"
+    assert panel.selected_side.currentData() == "black"
+    assert panel.config["lock_orientation"] is True
+    assert flipped[-1] == "black"
+
+    # 2. When a new puzzle is auto-detected, apply_detected_side can update if not permanently locked
+    panel.apply_detected_side("white")
+    app.processEvents()
+    assert panel.orientation.currentData() == "white"
+    assert panel.config["lock_orientation"] is False
+
+    # 3. If user manually checks the lock checkbox, it becomes permanently locked
+    panel.lock_orientation_cb.setChecked(True)
+    app.processEvents()
+    assert panel.config["permanent_lock_orientation"] is True
+
+    # 4. While permanently locked, auto-detected orientation must NOT override user choice
+    panel.apply_detected_side("black")
+    app.processEvents()
+    assert panel.orientation.currentData() == "white"
+
+    # 5. If user unchecks lock, auto-detected side is accepted again
+    panel.lock_orientation_cb.setChecked(False)
+    app.processEvents()
+    assert panel.config["permanent_lock_orientation"] is False
+    panel.apply_detected_side("black")
+    app.processEvents()
+    assert panel.orientation.currentData() == "black"
+
+    panel.close()

@@ -40,6 +40,24 @@ def test_orientation_is_inferred_from_piece_centroids():
     assert TemplateRecognizer._infer_orientation(black_at_bottom) == "black"
 
 
+def test_orientation_puzzle_endgame_and_pawn_rules():
+    # Scenario: White attacking near Black back rank (Queen on row 1, King on row 2),
+    # but Black has pawn structure on rows 3,4 and King on row 1.
+    # Old algorithm failed here, new algorithm succeeds.
+    endgame_pieces = [
+        (2, 4, "K"), (1, 3, "Q"),
+        (1, 5, "k"), (3, 2, "p"), (4, 3, "p"), (5, 6, "r"),
+    ]
+    assert TemplateRecognizer._infer_orientation(endgame_pieces, "white") == "white"
+
+    # Bad pawn rank rule: pawn on row 0 or 7 is illegal on that back rank
+    # White King on 7, Black King on 0, pawn on row 6 belongs to White
+    pawn_home = [
+        (7, 4, "K"), (0, 4, "k"), (6, 4, "P"),
+    ]
+    assert TemplateRecognizer._infer_orientation(pawn_home) == "white"
+
+
 def test_template_recognizer_starting_board_recognition():
     import glob
     rec = TemplateRecognizer(threshold=0.65, ambiguity_margin=0.01)

@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 import mss
 import numpy as np
+import chess
 
 from core.config import templates_dir
 
@@ -309,25 +310,101 @@ class TemplateRecognizer:
         return pieces, confidences, unknown_cells, ambiguous_candidates
 
     @staticmethod
-    def _infer_orientation(pieces: list[tuple[int, int, str]]) -> str | None:
-        white_rows = [row for row, _, piece in pieces if piece.isupper()]
-        black_rows = [row for row, _, piece in pieces if piece.islower()]
-        if not white_rows or not black_rows:
-            return None
+    def _infer_orientation(pieces: list[tuple[int, int, str]], current_orientation: str = "white") -> str:
+        if not pieces:
+            return current_orientation
 
-        # Pieces belonging to the player at the bottom have the larger screen-row
-        # centroid. Kings get extra weight because they almost always remain in their
-        # own half and make sparse endgames less ambiguous.
-        white_score = float(np.mean(white_rows))
-        black_score = float(np.mean(black_rows))
-        white_king = [row for row, _, piece in pieces if piece == "K"]
-        black_king = [row for row, _, piece in pieces if piece == "k"]
-        if white_king and black_king:
-            white_score = 0.65 * white_score + 0.35 * white_king[0]
-            black_score = 0.65 * black_score + 0.35 * black_king[0]
-        if abs(white_score - black_score) < 0.20:
-            return None
-        return "white" if white_score > black_score else "black"
+        white_pieces = [(r, c, p) for r, c, p in pieces if p.isupper()]
+        black_pieces = [(r, c, p) for r, c, p in pieces if p.islower()]
+        if not white_pieces or not black_pieces:
+            return current_orientation
+
+        # 1. Kiểm tra tính hợp lệ về mặt luật cờ vua cho cả 2 hướng
+        def test_validity(test_orient: str) -> tuple[bool, bool]:
+            """Trả về (is_valid, has_pawns_on_backrank)"""
+            grid = [["" for _ in range(8)] for _ in range(8)]
+            for r, c, p in pieces:
+                ar = 7 - r if test_orient == "black" else r
+                ac = 7 - c if test_orient == "black" else c
+                grid[ar][ac] = p
+
+            # Quân Tốt không bao giờ được phép nằm ở hàng 1 và hàng 8 (Back rank)
+            has_bad_pawn = any(p.lower() == "p" for p in grid[0]) or any(p.lower() == "p" for p in grid[7])
+            if has_bad_pawn:
+                return False, True
+
+            rows = []
+            for r in grid:
+                encoded, empty = "", 0
+                for p in r:
+                    if not p:
+                        empty += 1
+                    else:
+                        if empty:
+                            encoded += str(empty)
+                            empty = 0
+                        encoded += p
+                if empty:
+                    encoded += str(empty)
+                rows.append(encoded)
+            fen = "/".join(rows)
+
+            for t in ("w", "b"):
+                try:
+                    b = chess.Board(f"{fen} {t} - - 0 1")
+                    if b.is_valid():
+                        return True, False
+                except Exception:
+                    pass
+            return False, False
+
+        valid_w, bad_pawn_w = test_validity("white")
+        valid_b, bad_pawn_b = test_validity("black")
+
+        # Nếu một hướng có Tốt ở hàng 1/8 và hướng kia không có:
+        if bad_pawn_w and not bad_pawn_b:
+            return "black"
+        if bad_pawn_b and not bad_pawn_w:
+            return "white"
+
+        # Nếu một hướng hợp lệ còn hướng kia bất hợp lệ theo luật cờ:
+        if valid_w and not valid_b:
+            return "white"
+        if valid_b and not valid_w:
+            return "black"
+
+        # 2. Heuristic điểm cấu trúc Tốt (Pawns chỉ đi tiến, không đi lùi)
+        score = 0.0
+        for r, c, p in pieces:
+            if p == "P":
+                if r == 6: score += 3.5      # Hàng 2 xuất phát của Trắng
+                elif r == 5: score += 2.0
+                elif r == 1: score -= 3.5    # Quá sát hàng xuất phát của Đen
+                elif r == 2: score -= 2.0
+            elif p == "p":
+                if r == 1: score += 3.5      # Hàng 7 xuất phát của Đen
+                elif r == 2: score += 2.0
+                elif r == 6: score -= 3.5    # Quá sát hàng xuất phát của Trắng
+                elif r == 5: score -= 2.0
+            elif p == "K":
+                if r >= 6: score += 2.0
+                elif r <= 1: score -= 2.0
+            elif p == "k":
+                if r <= 1: score += 2.0
+                elif r >= 6: score -= 2.0
+
+        # 3. Trọng tâm các quân (Centroid)
+        white_rows = [r for r, _, _ in white_pieces]
+        black_rows = [r for r, _, _ in black_pieces]
+        score += (float(np.mean(white_rows)) - float(np.mean(black_rows))) * 1.5
+
+        if score > 0.8:
+            return "white"
+        elif score < -0.8:
+            return "black"
+
+        # Nếu điểm số gần bằng nhau / không chắc chắn -> Giữ nguyên hướng hiện tại
+        return current_orientation
 
     @staticmethod
     def _encode_scan(
@@ -387,16 +464,13 @@ class TemplateRecognizer:
             unknown, None, orientation, amb_opts,
         )
 
-    def recognize_board_auto(self, image: np.ndarray) -> RecognitionResult:
+    def recognize_board_auto(self, image: np.ndarray, current_orientation: str = "white") -> RecognitionResult:
         if not self.ready:
             return RecognitionResult(None, 0.0, (), "Thiếu template quân cờ", None)
         pieces, confidences, unknown_cells, amb_cands = self._scan_screen(image)
-        orientation = self._infer_orientation(pieces)
+        orientation = self._infer_orientation(pieces, current_orientation)
         if orientation is None:
-            return RecognitionResult(
-                None, min(confidences) if confidences else 0.0, (),
-                "Không xác định chắc chắn được màu quân ở phía dưới", None,
-            )
+            orientation = current_orientation or "white"
         board_fen, unknown, amb_opts = self._encode_scan(pieces, unknown_cells, orientation, amb_cands)
         return RecognitionResult(
             board_fen, min(confidences) if confidences else 0.0,

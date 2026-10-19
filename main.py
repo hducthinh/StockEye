@@ -135,7 +135,9 @@ class AppCoordinator(QObject):
         if geometry_changed:
             self.orientation = config["board_orientation"]
             self.selected_side = config["selected_side"]
-            self.tracker.update_side_and_orientation(self.selected_side, self.orientation)
+            self.tracker.update_side_and_orientation(
+                self.selected_side, self.orientation, lock=config.get("lock_orientation", False)
+            )
             if self.secondary_board:
                 self.secondary_board.set_orientation(self.orientation)
         self.engine.update_settings(
@@ -150,11 +152,24 @@ class AppCoordinator(QObject):
 
     @pyqtSlot(str)
     def on_orientation_detected(self, side: str) -> None:
+        if self.panel.config.get("lock_orientation", False):
+            return
         self.orientation = side
         self.selected_side = side
         self.panel.apply_detected_side(side)
         if self.secondary_board:
             self.secondary_board.set_orientation(side)
+
+    @pyqtSlot(str)
+    def on_flip_orientation(self, new_side: str) -> None:
+        self.orientation = new_side
+        self.selected_side = new_side
+        self.capture.set_geometry(self.capture.bbox, new_side)
+        self.tracker.update_side_and_orientation(new_side, new_side, lock=True)
+        if self.secondary_board:
+            self.secondary_board.set_orientation(new_side)
+            self.secondary_board.clear_moves()
+        self.overlay.clear_moves()
 
 
 def main() -> int:
@@ -230,8 +245,10 @@ def main() -> int:
     panel.resync_requested.connect(tracker.request_resync)
     panel.pause_changed.connect(tracker.set_paused)
     panel.settings_changed.connect(coordinator.on_settings_changed)
+    panel.flip_orientation_requested.connect(coordinator.on_flip_orientation)
     panel.secondary_board_requested.connect(secondary_board.toggle_visibility)
     panel.exit_requested.connect(app.quit)
+    secondary_board.flip_orientation_requested.connect(panel.trigger_flip_orientation)
 
     secondary_board_was_visible = False
 
@@ -262,6 +279,7 @@ def main() -> int:
     hotkey_worker.pause_toggled.connect(panel.toggle_pause, Qt.QueuedConnection)
     hotkey_worker.toggle_visibility_requested.connect(toggle_all_visibility, Qt.QueuedConnection)
     hotkey_worker.secondary_board_toggled.connect(secondary_board.toggle_visibility, Qt.QueuedConnection)
+    hotkey_worker.flip_orientation_requested.connect(panel.trigger_flip_orientation, Qt.QueuedConnection)
 
     engine.start()
     tracker.start()

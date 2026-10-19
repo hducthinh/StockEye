@@ -124,12 +124,32 @@ class BoardTrackingWorker(QThread):
             self._reference_image = None
             self._resync_requested.set()
 
-    def update_side_and_orientation(self, selected_side: str, orientation: str) -> None:
+    def update_settings(self, config: dict) -> None:
+        with self._state_lock:
+            self.config.update(config)
+
+    def update_side_and_orientation(self, selected_side: str, orientation: str, lock: bool | None = None) -> None:
         with self._state_lock:
             self.state.selected_side = selected_side
             self.capture.orientation = orientation
+            if lock is not None:
+                self.config["lock_orientation"] = lock
         self._reference_image = None
         self._resync_requested.set()
+
+    def flip_orientation(self) -> str:
+        """Đảo hướng bàn cờ hiện tại (Trắng ⮂ Đen) và khóa hướng để không bị tự đổi."""
+        with self._state_lock:
+            current = self.capture.orientation or "white"
+            new_side = "black" if current == "white" else "white"
+            self.capture.orientation = new_side
+            self.state.selected_side = new_side
+            self.config["board_orientation"] = new_side
+            self.config["selected_side"] = new_side
+            self.config["lock_orientation"] = True
+        self._reference_image = None
+        self._resync_requested.set()
+        return new_side
 
     def stop(self) -> None:
         self.running = False
@@ -159,9 +179,21 @@ class BoardTrackingWorker(QThread):
         if not is_auto_poll:
             self.status_changed.emit("Đang nhận diện 64 ô...", False)
         try:
-            recognition = self.recognizer.recognize_board_auto(packet.image)
             with self._state_lock:
-                if recognition.orientation in {"white", "black"}:
+                locked = bool(self.config.get("lock_orientation", False))
+                forced_orientation = self.capture.orientation if locked else None
+
+            if locked and forced_orientation in {"white", "black"}:
+                recognition = self.recognizer.recognize_board(packet.image, forced_orientation)
+            else:
+                current_side = self.capture.orientation or "white"
+                try:
+                    recognition = self.recognizer.recognize_board_auto(packet.image, current_side)
+                except TypeError:
+                    recognition = self.recognizer.recognize_board_auto(packet.image)
+
+            with self._state_lock:
+                if not locked and recognition.orientation in {"white", "black"}:
                     self.capture.orientation = recognition.orientation
                     self.state.selected_side = recognition.orientation
                 ok, message = self.state.resync(recognition)
@@ -244,9 +276,13 @@ class BoardTrackingWorker(QThread):
     def _schedule_auto_resync(self, changed_count: int) -> None:
         with self._state_lock:
             self.state.synced = False
+            # Nếu người dùng không tick khóa cố định vĩnh viễn trên UI,
+            # tự động mở khóa khi phát hiện màn Puzzle / ván mới (> 4 ô thay đổi)
+            if not self.config.get("permanent_lock_orientation", False) and changed_count >= 5:
+                self.config["lock_orientation"] = False
         self.clear_overlay.emit()
         self.status_changed.emit(
-            f"Phát hiện {changed_count} ô thay đổi — tự động Resync...", False
+            f"Phát hiện {changed_count} ô thay đổi (Màn mới) — tự động Resync...", False
         )
         # Resync ở frame kế tiếp để không dùng lại frame đã kích hoạt thay đổi.
         self._resync_requested.set()

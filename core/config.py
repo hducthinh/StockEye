@@ -23,6 +23,7 @@ DEFAULT_CONFIG = {
     "active_preset": "standard",
     "board_orientation": "white",
     "selected_side": "white",
+    "lock_orientation": False,
     "capture_fps": 60,
     "pixel_diff_threshold": 35,
     "square_change_threshold": 0.08,

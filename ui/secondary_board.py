@@ -349,6 +349,7 @@ class SecondaryBoardUI(QWidget):
     visibility_changed = pyqtSignal(bool)
     always_on_top_changed = pyqtSignal(bool)
     toggle_visibility_requested = pyqtSignal()
+    flip_orientation_requested = pyqtSignal()
 
     def __init__(self, config: dict | None = None, control_panel: QWidget | None = None):
         super().__init__()
@@ -376,6 +377,8 @@ class SecondaryBoardUI(QWidget):
         self.shortcut_7.activated.connect(self.toggle_visibility_requested.emit)
         self.shortcut_8 = QShortcut(QKeySequence("8"), self)
         self.shortcut_8.activated.connect(self.toggle_visibility)
+        self.shortcut_9 = QShortcut(QKeySequence("9"), self)
+        self.shortcut_9.activated.connect(self.flip_orientation_requested.emit)
 
         self._permanently_closed = False
         self._update_layout()
@@ -472,6 +475,7 @@ class SecondaryBoardUI(QWidget):
         act_top.setCheckable(True)
         act_top.setChecked(bool(self.windowFlags() & Qt.WindowStaysOnTopHint))
         act_align = menu.addAction("📍 Đặt dưới Menu điều khiển")
+        act_flip_side = menu.addAction("🔄 Đổi hướng thế cờ [9] (Trắng ⮂ Đen)")
 
         action = menu.exec_(self.mapToGlobal(event.pos()))
         if action == act_flip:
@@ -483,6 +487,8 @@ class SecondaryBoardUI(QWidget):
             self._toggle_always_on_top(act_top.isChecked())
         elif action == act_align:
             self.align_below()
+        elif action == act_flip_side:
+            self.flip_orientation_requested.emit()
 
     def _flip_board(self) -> None:
         new_orientation = chess.BLACK if self.board_widget.orientation == chess.WHITE else chess.WHITE

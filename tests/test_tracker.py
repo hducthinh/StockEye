@@ -156,3 +156,39 @@ def test_resync_recovers_missing_king():
     assert state.board.king(chess.BLACK) is not None
 
 
+def test_worker_flip_orientation():
+    import queue
+    from core.capture import BoardCapture
+    from core.worker import BoardTrackingWorker
+
+    capture = BoardCapture({"left": 0, "top": 0, "width": 400, "height": 400}, "white")
+    config = {
+        "board_orientation": "white",
+        "selected_side": "white",
+        "lock_orientation": False,
+        "recognition_threshold": 0.65,
+        "recognition_margin": 0.01,
+        "active_preset": "standard",
+        "pixel_diff_threshold": 35,
+        "square_change_threshold": 0.08,
+    }
+    worker = BoardTrackingWorker(capture, queue.Queue(), config)
+
+    assert worker.capture.orientation == "white"
+    assert worker.state.selected_side == "white"
+    assert worker.config["lock_orientation"] is False
+
+    new_side = worker.flip_orientation()
+    assert new_side == "black"
+    assert worker.capture.orientation == "black"
+    assert worker.state.selected_side == "black"
+    assert worker.config["lock_orientation"] is True
+    assert worker.config["board_orientation"] == "black"
+
+    new_side2 = worker.flip_orientation()
+    assert new_side2 == "white"
+    assert worker.capture.orientation == "white"
+    assert worker.state.selected_side == "white"
+    assert worker.config["lock_orientation"] is True
+
+

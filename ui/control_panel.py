@@ -4,7 +4,7 @@ import sys
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
-    QApplication, QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
+    QApplication, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
     QShortcut, QSpinBox, QVBoxLayout, QWidget,
 )
 
@@ -17,6 +17,7 @@ class ControlPanelUI(QWidget):
     settings_changed = pyqtSignal(dict)
     secondary_board_requested = pyqtSignal()
     toggle_visibility_requested = pyqtSignal()
+    flip_orientation_requested = pyqtSignal(str)
     exit_requested = pyqtSignal()
 
     def __init__(self, config: dict):
@@ -25,7 +26,7 @@ class ControlPanelUI(QWidget):
         self.paused = False
         self.setWindowTitle("StockEye Tracker")
         self.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.WindowCloseButtonHint)
-        self.resize(340, 325)
+        self.resize(340, 360)
 
         # Đặt cửa sổ ở góc trên bên phải màn hình khi khởi động
         screen = QApplication.primaryScreen()
@@ -62,24 +63,32 @@ class ControlPanelUI(QWidget):
         self.orientation = QComboBox()
         self.orientation.addItem("Trắng ở dưới", "white")
         self.orientation.addItem("Đen ở dưới", "black")
-        self.orientation.setCurrentIndex(0 if config["board_orientation"] == "white" else 1)
-        form.addRow("Hướng bàn:", self.orientation)
+        self.orientation.setCurrentIndex(0 if config.get("board_orientation", "white") == "white" else 1)
+
+        self.lock_orientation_cb = QCheckBox("Khóa hướng")
+        self.lock_orientation_cb.setToolTip("Cố định hướng bàn cờ, không để tự động đoán lại khi ít quân/puzzle")
+        self.lock_orientation_cb.setChecked(config.get("lock_orientation", False))
+
+        orient_layout = QHBoxLayout()
+        orient_layout.addWidget(self.orientation)
+        orient_layout.addWidget(self.lock_orientation_cb)
+        form.addRow("Hướng bàn:", orient_layout)
 
         self.selected_side = QComboBox()
         self.selected_side.addItem("Lượt Trắng", "white")
         self.selected_side.addItem("Lượt Đen", "black")
-        self.selected_side.setCurrentIndex(0 if config["selected_side"] == "white" else 1)
+        self.selected_side.setCurrentIndex(0 if config.get("selected_side", "white") == "white" else 1)
         form.addRow("Lượt khi Resync:", self.selected_side)
 
         self.time_ms = QSpinBox()
         self.time_ms.setRange(10, 50)
-        self.time_ms.setValue(config["engine_time_ms"])
+        self.time_ms.setValue(config.get("engine_time_ms", 20))
         self.time_ms.setSuffix(" ms")
         form.addRow("Stockfish:", self.time_ms)
 
         self.multipv = QSpinBox()
         self.multipv.setRange(1, 4)
-        self.multipv.setValue(config["multipv"])
+        self.multipv.setValue(config.get("multipv", 3))
         form.addRow("Số gợi ý:", self.multipv)
 
         self.suggest_for = QComboBox()
@@ -101,6 +110,12 @@ class ControlPanelUI(QWidget):
         buttons.addWidget(self.pause_button)
         layout.addLayout(buttons)
 
+        self.flip_button = QPushButton("🔄 ĐỔI HƯỚNG BÀN CỜ [9] (TRẮNG ⮂ ĐEN)")
+        self.flip_button.setStyleSheet(
+            "background:#3f51b5;color:white;font-weight:bold;padding:8px;font-size:11px;border-radius:3px;"
+        )
+        layout.addWidget(self.flip_button)
+
         self.secondary_board_button = QPushButton("📺 BÀN CỜ PHỤ [8] (SHARE MÀN HÌNH)")
         self.secondary_board_button.setStyleSheet(
             "background:#00897b;color:white;font-weight:bold;padding:8px;font-size:11px;border-radius:3px;"
@@ -115,12 +130,14 @@ class ControlPanelUI(QWidget):
 
         self.resync_button.clicked.connect(self._resync)
         self.pause_button.clicked.connect(self._toggle_pause)
+        self.flip_button.clicked.connect(self.trigger_flip_orientation)
         self.secondary_board_button.clicked.connect(self.trigger_secondary_board)
         self.hide_button.clicked.connect(self.trigger_toggle_visibility)
         self.btn_preset_standard.clicked.connect(lambda: self.switch_preset("standard"))
         self.btn_preset_puzzle.clicked.connect(lambda: self.switch_preset("puzzle"))
         self.board_preset.currentIndexChanged.connect(self._on_preset_changed)
-        self.orientation.currentIndexChanged.connect(self._save_and_emit)
+        self.orientation.currentIndexChanged.connect(self._on_orientation_changed)
+        self.lock_orientation_cb.stateChanged.connect(self._on_lock_orientation_changed)
         self.selected_side.currentIndexChanged.connect(self._save_and_emit)
         self.time_ms.valueChanged.connect(self._save_and_emit)
         self.multipv.valueChanged.connect(self._save_and_emit)
@@ -144,6 +161,9 @@ class ControlPanelUI(QWidget):
 
         self.shortcut_8 = QShortcut(QKeySequence("8"), self)
         self.shortcut_8.activated.connect(self.trigger_secondary_board)
+
+        self.shortcut_9 = QShortcut(QKeySequence("9"), self)
+        self.shortcut_9.activated.connect(self.trigger_flip_orientation)
 
     def trigger_toggle_visibility(self) -> None:
         self.toggle_visibility_requested.emit()
@@ -219,10 +239,49 @@ class ControlPanelUI(QWidget):
             self.config["bbox"] = presets[preset_key]["bbox"]
         self.config["board_orientation"] = self.orientation.currentData()
         self.config["selected_side"] = self.selected_side.currentData()
+        self.config["lock_orientation"] = self.lock_orientation_cb.isChecked()
         self.config["engine_time_ms"] = self.time_ms.value()
         self.config["multipv"] = self.multipv.value()
         self.config["suggest_for"] = self.suggest_for.currentData()
+        self.config["lock_orientation"] = self.lock_orientation_cb.isChecked()
+        self.config["permanent_lock_orientation"] = self.lock_orientation_cb.isChecked()
         return self.config
+
+    def _on_orientation_changed(self) -> None:
+        self.lock_orientation_cb.blockSignals(True)
+        self.lock_orientation_cb.setChecked(True)
+        self.lock_orientation_cb.blockSignals(False)
+        self._save_and_emit()
+        self.resync_requested.emit()
+
+    def _on_lock_orientation_changed(self) -> None:
+        is_locked = self.lock_orientation_cb.isChecked()
+        self.config["permanent_lock_orientation"] = is_locked
+        self.config["lock_orientation"] = is_locked
+        self._save_and_emit()
+
+    def trigger_flip_orientation(self) -> None:
+        """Đảo hướng bàn cờ (Trắng ⮂ Đen) và tạm khóa hướng cho màn puzzle hiện tại."""
+        current = self.orientation.currentData()
+        new_side = "black" if current == "white" else "white"
+        self.orientation.blockSignals(True)
+        self.selected_side.blockSignals(True)
+        try:
+            self.orientation.setCurrentIndex(self.orientation.findData(new_side))
+            self.selected_side.setCurrentIndex(self.selected_side.findData(new_side))
+        finally:
+            self.orientation.blockSignals(False)
+            self.selected_side.blockSignals(False)
+
+        self.config["board_orientation"] = new_side
+        self.config["selected_side"] = new_side
+        self.config["lock_orientation"] = True
+        # permanent_lock_orientation giữ nguyên (False nếu người dùng không tự tay tích)
+        self.config = save_config(self.config)
+        self.settings_changed.emit(dict(self.config))
+        self.flip_orientation_requested.emit(new_side)
+        side_name = "Trắng ở dưới" if new_side == "white" else "Đen ở dưới"
+        self.set_status(f"Đã đổi sang: {side_name} cho màn này [Phím 9]", True)
 
     def _on_preset_changed(self) -> None:
         preset_key = self.board_preset.currentData()
@@ -246,19 +305,25 @@ class ControlPanelUI(QWidget):
         self.resync_requested.emit()
 
     def apply_detected_side(self, side: str) -> None:
-        """Reflect the orientation detected by the resync worker without causing another resync."""
+        """Phản ánh hướng bàn cờ được hệ thống tự động nhận diện nếu không bị khóa vĩnh viễn."""
+        if self.config.get("permanent_lock_orientation", False):
+            return
         if side not in {"white", "black"}:
             return
         self.orientation.blockSignals(True)
         self.selected_side.blockSignals(True)
+        self.lock_orientation_cb.blockSignals(True)
         try:
             self.orientation.setCurrentIndex(self.orientation.findData(side))
             self.selected_side.setCurrentIndex(self.selected_side.findData(side))
+            self.lock_orientation_cb.setChecked(False)
         finally:
             self.orientation.blockSignals(False)
             self.selected_side.blockSignals(False)
+            self.lock_orientation_cb.blockSignals(False)
         self.config["board_orientation"] = side
         self.config["selected_side"] = side
+        self.config["lock_orientation"] = False
         self.config = save_config(self.config)
 
     def _toggle_pause(self) -> None:
