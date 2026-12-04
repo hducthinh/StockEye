@@ -102,12 +102,14 @@ python main.py
 ```
 
 ### Phím tắt toàn hệ thống (Global Hotkeys):
+- **Phím 1:** **Ẩn / Hiện mũi tên gợi ý** trực tiếp trên bàn cờ chính (người dùng hoàn toàn không thấy gợi ý khi ẩn).
 - **Phím 3:** Kích hoạt **Resync** lại toàn bộ bàn cờ 64 ô.
 - **Phím 4:** **Tạm dừng / Tiếp tục** quá trình tracking.
 - **Phím 5:** Chuyển ngay sang cấu hình **Bàn cờ thông thường** (standard).
 - **Phím 6:** Chuyển ngay sang cấu hình **Puzzle Rush** (puzzle).
 - **Phím 7:** **Ẩn / Hiện toàn bộ giao diện tool** (Control Panel & Console) trong khi gợi ý nước đi vẫn tiếp tục hiển thị trên màn hình.
 - **Phím 8:** **Bật / Tắt Bàn cờ phụ (Secondary Board)** — Cửa sổ chuyên dụng để share màn hình qua Discord, OBS, Zoom, Teams kèm các mũi tên gợi ý và điểm số thời gian thực mà không bị Windows chặn quay màn hình.
+- **Phím 9:** **Đảo hướng bàn cờ** (Trắng ⮂ Đen) và tạm khóa góc nhìn cho ván/puzzle hiện tại.
 - **Phím ESC (Dự kiến trong AI Mode):** **Dừng khẩn cấp (Emergency Stop)** toàn bộ thao tác chuột của AI Agent.
 
 ---

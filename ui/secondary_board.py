@@ -349,6 +349,7 @@ class SecondaryBoardUI(QWidget):
     visibility_changed = pyqtSignal(bool)
     always_on_top_changed = pyqtSignal(bool)
     toggle_visibility_requested = pyqtSignal()
+    toggle_arrows_requested = pyqtSignal()
     flip_orientation_requested = pyqtSignal()
 
     def __init__(self, config: dict | None = None, control_panel: QWidget | None = None):
@@ -373,6 +374,8 @@ class SecondaryBoardUI(QWidget):
         self.board_widget.show_arrows = sb_cfg.get("show_arrows", True)
 
         # Phím tắt khi Bàn cờ phụ có focus
+        self.shortcut_1 = QShortcut(QKeySequence("1"), self)
+        self.shortcut_1.activated.connect(self.toggle_arrows_requested.emit)
         self.shortcut_7 = QShortcut(QKeySequence("7"), self)
         self.shortcut_7.activated.connect(self.toggle_visibility_requested.emit)
         self.shortcut_8 = QShortcut(QKeySequence("8"), self)

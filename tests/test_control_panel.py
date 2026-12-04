@@ -163,14 +163,12 @@ def test_flip_orientation_and_lock(monkeypatch):
         "engine_time_ms": 20,
         "multipv": 3,
         "lock_orientation": False,
-        "permanent_lock_orientation": False,
     }
     panel = ControlPanelUI(config)
     flipped = []
     panel.flip_orientation_requested.connect(lambda side: flipped.append(side))
 
     assert panel.orientation.currentData() == "white"
-    assert panel.lock_orientation_cb.isChecked() is False
 
     # 1. Trigger flip orientation (Key 9) - flips and temporarily locks
     panel.trigger_flip_orientation()
@@ -181,28 +179,44 @@ def test_flip_orientation_and_lock(monkeypatch):
     assert panel.config["lock_orientation"] is True
     assert flipped[-1] == "black"
 
-    # 2. When a new puzzle is auto-detected, apply_detected_side can update if not permanently locked
+    # 2. When a new puzzle is auto-detected, apply_detected_side updates orientation and unlocks
     panel.apply_detected_side("white")
     app.processEvents()
     assert panel.orientation.currentData() == "white"
     assert panel.config["lock_orientation"] is False
 
-    # 3. If user manually checks the lock checkbox, it becomes permanently locked
-    panel.lock_orientation_cb.setChecked(True)
-    app.processEvents()
-    assert panel.config["permanent_lock_orientation"] is True
+    panel.close()
 
-    # 4. While permanently locked, auto-detected orientation must NOT override user choice
-    panel.apply_detected_side("black")
-    app.processEvents()
-    assert panel.orientation.currentData() == "white"
 
-    # 5. If user unchecks lock, auto-detected side is accepted again
-    panel.lock_orientation_cb.setChecked(False)
+def test_toggle_arrows_hotkey_1(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(control_panel_module, "save_config", lambda cfg: dict(cfg))
+    config = {
+        "board_orientation": "white",
+        "selected_side": "white",
+        "draw_on_main_board": True,
+    }
+    panel = ControlPanelUI(config)
+    emitted = []
+    panel.toggle_arrows_requested.connect(lambda val: emitted.append(val))
+
+    assert panel.config["draw_on_main_board"] is True
+    assert "ĐANG HIỆN" in panel.toggle_arrows_button.text()
+
+    # Trigger toggle (Key 1 / Button click) -> Ẩn mũi tên gợi ý
+    panel.trigger_toggle_arrows()
     app.processEvents()
-    assert panel.config["permanent_lock_orientation"] is False
-    panel.apply_detected_side("black")
+
+    assert panel.config["draw_on_main_board"] is False
+    assert "ĐANG ẨN" in panel.toggle_arrows_button.text()
+    assert emitted[-1] is False
+
+    # Trigger toggle again -> Bật lại mũi tên gợi ý
+    panel.trigger_toggle_arrows()
     app.processEvents()
-    assert panel.orientation.currentData() == "black"
+
+    assert panel.config["draw_on_main_board"] is True
+    assert "ĐANG HIỆN" in panel.toggle_arrows_button.text()
+    assert emitted[-1] is True
 
     panel.close()

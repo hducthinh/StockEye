@@ -2,7 +2,7 @@ import ctypes
 import math
 
 from PyQt5.QtCore import QPoint, QRect, Qt
-from PyQt5.QtGui import QColor, QPainter, QPen, QPolygon
+from PyQt5.QtGui import QColor, QFont, QPainter, QPen, QPolygon
 from PyQt5.QtWidgets import QApplication, QWidget
 
 
@@ -51,6 +51,7 @@ class OverlayUI(QWidget):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.setFont(QFont("Segoe UI", 11, QFont.Bold))
         origin = self.geometry().topLeft()
         for index, (start, end, score) in enumerate(self.moves_to_draw):
             colors = (
@@ -63,7 +64,7 @@ class OverlayUI(QWidget):
             painter.setPen(QPen(color, 6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             painter.drawLine(p1, p2)
             self._draw_arrow_head(painter, p1, p2, color)
-            painter.setPen(QPen(QColor(255, 255, 255), 2))
+            painter.setPen(QPen(QColor(0, 0, 0), 2))
             painter.drawText(p2.x() + 10, p2.y() + 18, str(score))
 
     @staticmethod

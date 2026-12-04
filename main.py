@@ -55,11 +55,13 @@ class AppCoordinator(QObject):
         self.orientation = capture.orientation
         self.selected_side = tracker.state.selected_side
         self.active_preset = tracker.config.get("active_preset", "standard")
+        self.current_drawing = []
 
     @pyqtSlot(int, str)
     def on_board_updated(self, revision: int, fen: str) -> None:
         self.current_revision = revision
         self.current_fen = fen
+        self.current_drawing = []
         self.overlay.clear_moves()
         if self.secondary_board:
             self.secondary_board.update_board(fen, self.orientation)
@@ -106,6 +108,7 @@ class AppCoordinator(QObject):
                 self.capture.square_center(move[2:4]),
                 item.get("score", ""),
             ))
+        self.current_drawing = drawing
         if self.panel.config.get("draw_on_main_board", True):
             self.overlay.update_moves(drawing)
         else:
@@ -166,10 +169,20 @@ class AppCoordinator(QObject):
         self.selected_side = new_side
         self.capture.set_geometry(self.capture.bbox, new_side)
         self.tracker.update_side_and_orientation(new_side, new_side, lock=True)
+        self.current_drawing = []
         if self.secondary_board:
             self.secondary_board.set_orientation(new_side)
             self.secondary_board.clear_moves()
         self.overlay.clear_moves()
+
+
+    @pyqtSlot(bool)
+    def on_toggle_arrows(self, enabled: bool) -> None:
+        if enabled:
+            if self.current_drawing:
+                self.overlay.update_moves(self.current_drawing)
+        else:
+            self.overlay.clear_moves()
 
 
 def main() -> int:
@@ -248,7 +261,9 @@ def main() -> int:
     panel.flip_orientation_requested.connect(coordinator.on_flip_orientation)
     panel.secondary_board_requested.connect(secondary_board.toggle_visibility)
     panel.exit_requested.connect(app.quit)
+    panel.toggle_arrows_requested.connect(coordinator.on_toggle_arrows)
     secondary_board.flip_orientation_requested.connect(panel.trigger_flip_orientation)
+    secondary_board.toggle_arrows_requested.connect(panel.trigger_toggle_arrows)
 
     secondary_board_was_visible = False
 
@@ -274,6 +289,7 @@ def main() -> int:
     panel.toggle_visibility_requested.connect(toggle_all_visibility)
     secondary_board.toggle_visibility_requested.connect(toggle_all_visibility)
     hotkey_worker = GlobalHotkeyListener()
+    hotkey_worker.toggle_arrows_requested.connect(panel.trigger_toggle_arrows, Qt.QueuedConnection)
     hotkey_worker.preset_requested.connect(panel.switch_preset, Qt.QueuedConnection)
     hotkey_worker.resync_requested.connect(panel.trigger_resync, Qt.QueuedConnection)
     hotkey_worker.pause_toggled.connect(panel.toggle_pause, Qt.QueuedConnection)

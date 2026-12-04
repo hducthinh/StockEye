@@ -276,9 +276,8 @@ class BoardTrackingWorker(QThread):
     def _schedule_auto_resync(self, changed_count: int) -> None:
         with self._state_lock:
             self.state.synced = False
-            # Nếu người dùng không tick khóa cố định vĩnh viễn trên UI,
-            # tự động mở khóa khi phát hiện màn Puzzle / ván mới (> 4 ô thay đổi)
-            if not self.config.get("permanent_lock_orientation", False) and changed_count >= 5:
+            # Tự động mở khóa khi phát hiện màn Puzzle / ván mới (> 4 ô thay đổi)
+            if changed_count >= 5:
                 self.config["lock_orientation"] = False
         self.clear_overlay.emit()
         self.status_changed.emit(
