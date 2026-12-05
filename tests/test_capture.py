@@ -85,3 +85,224 @@ def test_template_recognizer_preset_switch():
     assert rec.preset == "puzzle"
     assert rec.ready
     assert "puzzle" in str(rec.directory).lower()
+
+
+def _legacy_changed_squares(
+    capture: BoardCapture,
+    reference: np.ndarray,
+    current: np.ndarray,
+    pixel_threshold: int = 35,
+    score_threshold: float = 0.08,
+) -> list[str]:
+    if reference.shape != current.shape:
+        return []
+    changed: list[tuple[str, float]] = []
+    for row in range(8):
+        for col in range(8):
+            x1 = round(col * capture.sq_width)
+            x2 = round((col + 1) * capture.sq_width)
+            y1 = round(row * capture.sq_height)
+            y2 = round((row + 1) * capture.sq_height)
+            mx = max(1, round((x2 - x1) * 0.16))
+            my = max(1, round((y2 - y1) * 0.16))
+            before = reference[y1 + my:y2 - my, x1 + mx:x2 - mx]
+            after = current[y1 + my:y2 - my, x1 + mx:x2 - mx]
+            if before.size == 0 or after.size == 0:
+                continue
+            delta = np.max(cv2.absdiff(before, after), axis=2)
+            pixel_ratio = float(np.count_nonzero(delta > pixel_threshold)) / delta.size
+            edge_a = cv2.Canny(cv2.cvtColor(before, cv2.COLOR_BGR2GRAY), 50, 140)
+            edge_b = cv2.Canny(cv2.cvtColor(after, cv2.COLOR_BGR2GRAY), 50, 140)
+            edge_ratio = float(np.count_nonzero(cv2.bitwise_xor(edge_a, edge_b))) / edge_a.size
+            score = 0.35 * pixel_ratio + 0.65 * edge_ratio
+            if score >= score_threshold:
+                changed.append((capture.square_name(row, col), score))
+    changed.sort(key=lambda item: item[1], reverse=True)
+    return [name for name, _ in changed]
+
+
+def _build_synthetic_starting_board(preset: str = "standard", orientation: str = "white") -> np.ndarray:
+    rec = TemplateRecognizer(preset=preset)
+    d = rec.directory
+    empty_l = cv2.resize(cv2.imread(str(d / "empty_light.png")), (91, 91))
+    empty_d = cv2.resize(cv2.imread(str(d / "empty_dark.png")), (91, 91))
+    white_board = np.zeros((728, 728, 3), dtype=np.uint8)
+    for r in range(8):
+        for c in range(8):
+            white_board[r * 91:(r + 1) * 91, c * 91:(c + 1) * 91] = (
+                empty_l if (r + c) % 2 == 0 else empty_d
+            )
+    for p in d.glob("*.png"):
+        if "empty" in p.name:
+            continue
+        parts = p.stem.lower().split("_")
+        pt = parts[0]
+        r, c = int(parts[1]), int(parts[2])
+        if (
+            (pt == "bk" and c != 4)
+            or (pt == "bq" and c != 3)
+            or (pt == "wk" and c != 4)
+            or (pt == "wq" and c != 3)
+        ):
+            continue
+        white_board[r * 91:(r + 1) * 91, c * 91:(c + 1) * 91] = cv2.resize(
+            cv2.imread(str(p)), (91, 91)
+        )
+    if orientation == "white":
+        return white_board
+    black_board = np.zeros_like(white_board)
+    for r in range(8):
+        for c in range(8):
+            black_board[r * 91:(r + 1) * 91, c * 91:(c + 1) * 91] = white_board[
+                (7 - r) * 91:(8 - r) * 91,
+                (7 - c) * 91:(8 - c) * 91,
+            ]
+    return black_board
+
+
+def test_geometry_snapshot_and_thread_safe_methods():
+    import threading
+    from core.capture import GeometrySnapshot
+
+    capture = BoardCapture({"left": 10, "top": 20, "width": 728, "height": 728}, "white")
+    assert isinstance(capture._lock, type(threading.RLock()))
+
+    snap = capture.geometry_snapshot()
+    assert snap == GeometrySnapshot(
+        left=10,
+        top=20,
+        width=728,
+        height=728,
+        sq_width=91.0,
+        sq_height=91.0,
+        orientation="white",
+    )
+
+    capture.set_orientation("black")
+    assert capture.orientation == "black"
+    assert capture.geometry_snapshot().orientation == "black"
+    assert capture.square_name(0, 0) == "h1"
+
+    errors: list[Exception] = []
+
+    def writer():
+        try:
+            for i in range(100):
+                orient = "black" if i % 2 else "white"
+                capture.set_geometry(
+                    {"left": i, "top": i * 2, "width": 800, "height": 800},
+                    orient,
+                )
+                capture.set_orientation(orient)
+        except Exception as exc:
+            errors.append(exc)
+
+    def reader():
+        try:
+            for _ in range(100):
+                s = capture.geometry_snapshot()
+                assert s.orientation in {"white", "black"}
+                cx, cy = capture.square_center("e4")
+                assert isinstance(cx, float) and isinstance(cy, float)
+                assert len(capture.square_name(3, 4)) == 2
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer), threading.Thread(target=reader)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+
+
+def test_changed_squares_equivalence_and_lazy_reference_cache():
+    capture = BoardCapture({"left": 0, "top": 0, "width": 728, "height": 728}, "white")
+    before = _build_synthetic_starting_board("standard", "white")
+
+    # 1. Idle frame equivalence
+    idle = before.copy()
+    assert capture.changed_squares(before, idle) == []
+
+    # 2. Normal 2-square move (e2 -> e4)
+    after_move = before.copy()
+    after_move[6 * 91:7 * 91, 4 * 91:5 * 91] = before[4 * 91:5 * 91, 4 * 91:5 * 91]
+    after_move[4 * 91:5 * 91, 4 * 91:5 * 91] = before[6 * 91:7 * 91, 4 * 91:5 * 91]
+    ref_cache = capture.build_reference_cache(before)
+    assert all(edge is None for edge in ref_cache.cell_edges)
+
+    fast_res = capture.changed_squares(before, after_move, ref_cache=ref_cache)
+    legacy_res = _legacy_changed_squares(capture, before, after_move)
+    assert fast_res == legacy_res
+    assert set(fast_res) == {"e2", "e4"}
+    # Only the 2 changed cells computed reference Canny edges lazily
+    computed_indices = [idx for idx, e in enumerate(ref_cache.cell_edges) if e is not None]
+    assert computed_indices == [4 * 8 + 4, 6 * 8 + 4]
+
+    # 3. 4-square castling-like change in black orientation (auto-cache path)
+    capture.set_orientation("black")
+    after_castle = before.copy()
+    paint_piece(after_castle, 7, 0, (40, 40, 220))
+    paint_piece(after_castle, 7, 1, (220, 40, 40))
+    paint_piece(after_castle, 7, 2, (40, 220, 40))
+    paint_piece(after_castle, 7, 3, (220, 220, 40))
+    assert capture.changed_squares(before, after_castle) == _legacy_changed_squares(
+        capture, before, after_castle
+    )
+
+
+def test_changed_squares_idle_speed_under_2ms():
+    import time
+
+    capture = BoardCapture({"left": 0, "top": 0, "width": 728, "height": 728}, "white")
+    before = _build_synthetic_starting_board("standard", "white")
+    current = before.copy()
+    ref_cache = capture.build_reference_cache(before)
+
+    for _ in range(5):
+        capture.changed_squares(before, current, ref_cache=ref_cache)
+
+    iterations = 100
+    started = time.perf_counter()
+    for _ in range(iterations):
+        res = capture.changed_squares(before, current, ref_cache=ref_cache)
+    avg_ms = (time.perf_counter() - started) * 1000.0 / iterations
+    assert res == []
+    assert avg_ms < 2.0, f"Idle changed_squares too slow: {avg_ms:.3f} ms"
+
+
+def test_compiled_templates_parity_and_recognize_board_auto_speed():
+    import time
+    import chess
+    from core.capture import CompiledTemplate
+
+    rec = TemplateRecognizer(preset="standard", threshold=0.62, ambiguity_margin=0.01)
+    assert rec.ready
+    assert len(rec.compiled_templates) == 24
+    assert all(isinstance(ct, CompiledTemplate) for ct in rec.compiled_templates)
+    assert all(ct.square_parity in (0, 1) for ct in rec.compiled_templates)
+
+    white_img = _build_synthetic_starting_board("standard", "white")
+    black_img = _build_synthetic_starting_board("standard", "black")
+
+    res_w = rec.recognize_board_auto(white_img, "white")
+    assert res_w.board_fen == chess.STARTING_BOARD_FEN
+    assert res_w.orientation == "white"
+    assert res_w.unknown_squares == ()
+
+    res_b = rec.recognize_board_auto(black_img, "white")
+    assert res_b.board_fen == chess.STARTING_BOARD_FEN
+    assert res_b.orientation == "black"
+    assert res_b.unknown_squares == ()
+
+    # Warmup + benchmark 32-piece 728x728 board recognition (< 25 ms SLA)
+    for _ in range(3):
+        rec.recognize_board_auto(white_img, "white")
+
+    runs = 20
+    started = time.perf_counter()
+    for _ in range(runs):
+        out = rec.recognize_board_auto(white_img, "white")
+    avg_ms = (time.perf_counter() - started) * 1000.0 / runs
+    assert out.board_fen == chess.STARTING_BOARD_FEN
+    assert avg_ms < 25.0, f"recognize_board_auto too slow: {avg_ms:.2f} ms"

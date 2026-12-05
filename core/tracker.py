@@ -16,29 +16,67 @@ class MoveResolution:
     reason: str | None = None
 
 
+@dataclass(frozen=True)
+class BoardSnapshot:
+    revision: int
+    game_id: int
+    fen: str
+    turn: bool
+    is_valid: bool
+    last_move_uci: str | None
+    board_copy: chess.Board
+
+
+def move_changed_bb(board: chess.Board, move: chess.Move) -> int:
+    """Return 64-bit bitmask of visually changed squares for `move` on `board` in O(1)."""
+    from_bb = chess.BB_SQUARES[move.from_square]
+    mask = from_bb | chess.BB_SQUARES[move.to_square]
+
+    if board.ep_square == move.to_square and (from_bb & board.pawns) and board.is_en_passant(move):
+        ep_captured_sq = chess.square(
+            chess.square_file(move.to_square),
+            chess.square_rank(move.from_square),
+        )
+        mask |= chess.BB_SQUARES[ep_captured_sq]
+    elif (from_bb & board.kings) and board.castling_rights and board.is_castling(move):
+        rank = chess.square_rank(move.from_square)
+        if board.is_kingside_castling(move):
+            rook_from = chess.square(7, rank)
+            rook_to = chess.square(5, rank)
+        else:
+            rook_from = chess.square(0, rank)
+            rook_to = chess.square(3, rank)
+        mask |= chess.BB_SQUARES[rook_from] | chess.BB_SQUARES[rook_to]
+
+    return mask
+
+
 def changed_squares_for_move(board: chess.Board, move: chess.Move) -> frozenset[str]:
-    after = board.copy(stack=False)
-    after.push(move)
-    changed = {
-        chess.square_name(square)
-        for square in chess.SQUARES
-        if board.piece_at(square) != after.piece_at(square)
-    }
-    return frozenset(changed)
+    bb = move_changed_bb(board, move)
+    return frozenset(chess.square_name(sq) for sq in chess.scan_reversed(bb))
 
 
 class LegalMoveResolver:
     def resolve(
         self,
         board: chess.Board,
-        changed_squares: list[str] | set[str],
+        changed_squares: list[str] | set[str] | frozenset[str] | tuple[str, ...],
         destination_image: np.ndarray | None = None,
         recognizer: TemplateRecognizer | None = None,
     ) -> MoveResolution:
-        observed = frozenset(changed_squares)
+        observed_bb = 0
+        for sq_name in changed_squares:
+            try:
+                observed_bb |= chess.BB_SQUARES[chess.parse_square(sq_name)]
+            except ValueError:
+                return MoveResolution(None, (), f"Tên ô không hợp lệ: {sq_name}")
+
+        if observed_bb == 0:
+            return MoveResolution(None, (), "Không có nước hợp lệ khớp các ô thay đổi")
+
         candidates = tuple(
             move for move in board.legal_moves
-            if changed_squares_for_move(board, move) == observed
+            if move_changed_bb(board, move) == observed_bb
         )
         if not candidates:
             return MoveResolution(None, (), "Không có nước hợp lệ khớp các ô thay đổi")
@@ -74,32 +112,61 @@ class LegalMoveResolver:
         return None
 
 
+def _board_piece_signature(board: chess.Board) -> tuple[int, int, int, int, int, int, int, int]:
+    return (
+        board.occupied_co[chess.WHITE],
+        board.occupied_co[chess.BLACK],
+        board.pawns,
+        board.knights,
+        board.bishops,
+        board.rooks,
+        board.queens,
+        board.kings,
+    )
+
+
 def reconcile_from_starting_board(target_board_fen: str, max_depth: int = 4) -> chess.Board | None:
     start = chess.Board()
-    if target_board_fen == start.board_fen():
-        return start
-
     try:
         target_board = chess.Board(f"{target_board_fen} w - - 0 1")
     except ValueError:
         return None
 
-    diff = {sq for sq in chess.SQUARES if start.piece_at(sq) != target_board.piece_at(sq)}
-    if len(diff) > max_depth * 2:
+    start_sig = _board_piece_signature(start)
+    target_sig = _board_piece_signature(target_board)
+    if start_sig == target_sig:
+        return start
+
+    diff_bb = 0
+    for s_bb, t_bb in zip(start_sig, target_sig):
+        diff_bb |= s_bb ^ t_bb
+    if chess.popcount(diff_bb) > max_depth * 2:
         return None
 
-    def search(b: chess.Board, depth: int) -> chess.Board | None:
-        if depth == 0:
-            return b if b.board_fen() == target_board_fen else None
+    best_remaining_depth: dict[tuple, int] = {}
+
+    def search(b: chess.Board, remaining: int) -> chess.Board | None:
+        if remaining <= 0:
+            return b.copy(stack=True) if _board_piece_signature(b) == target_sig else None
+
+        state_key = b._transposition_key()
+        if best_remaining_depth.get(state_key, -1) >= remaining:
+            return None
+        best_remaining_depth[state_key] = remaining
+
         for m in b.legal_moves:
-            if m.from_square in diff or m.to_square in diff:
-                next_b = b.copy(stack=True)
-                next_b.push(m)
-                if next_b.board_fen() == target_board_fen:
-                    return next_b
-                found = search(next_b, depth - 1)
-                if found is not None:
-                    return found
+            if (chess.BB_SQUARES[m.from_square] | chess.BB_SQUARES[m.to_square]) & diff_bb:
+                b.push(m)
+                if _board_piece_signature(b) == target_sig:
+                    result = b.copy(stack=True)
+                    b.pop()
+                    return result
+                if remaining > 1:
+                    found = search(b, remaining - 1)
+                    if found is not None:
+                        b.pop()
+                        return found
+                b.pop()
         return None
 
     for d in range(1, max_depth + 1):
@@ -110,11 +177,12 @@ def reconcile_from_starting_board(target_board_fen: str, max_depth: int = 4) -> 
 
 
 class BoardState:
-    """Transactional owner of python-chess state and revision."""
+    """Transactional owner of python-chess state, revision, and game_id."""
 
     def __init__(self, selected_side: str = "white"):
         self.board = chess.Board()
         self.revision = 0
+        self.game_id: int = 1
         self.selected_side = selected_side
         self.synced = False
 
@@ -126,6 +194,20 @@ class BoardState:
         self.synced = True
         return self.revision
 
+    def snapshot(self, last_move_uci: str | None = None) -> BoardSnapshot:
+        board_copy = self.board.copy(stack=True)
+        if last_move_uci is None and board_copy.move_stack:
+            last_move_uci = board_copy.peek().uci()
+        return BoardSnapshot(
+            revision=self.revision,
+            game_id=self.game_id,
+            fen=board_copy.fen(),
+            turn=board_copy.turn,
+            is_valid=board_copy.is_valid(),
+            last_move_uci=last_move_uci,
+            board_copy=board_copy,
+        )
+
     def resync(self, recognition: RecognitionResult) -> tuple[bool, str]:
         if recognition.error:
             return False, recognition.error
@@ -133,6 +215,7 @@ class BoardState:
             return False, "Không nhận diện được bố cục quân"
         msg_detail = ""
         candidate = self._reconcile_with_history(recognition.board_fen)
+        used_history = candidate is not None
         if candidate is None:
             from_start = reconcile_from_starting_board(recognition.board_fen, max_depth=4)
             if from_start is not None:
@@ -195,6 +278,7 @@ class BoardState:
                 )
                 if resolved is not None:
                     candidate = resolved
+                    used_history = False
                     msg_detail += " (Tự sửa ô chưa chắc chắn)"
 
         # If still invalid, try missing king recovery
@@ -202,6 +286,7 @@ class BoardState:
             recovered = self._recover_missing_king(candidate)
             if recovered is not None:
                 candidate = recovered
+                used_history = False
                 msg_detail += " (Khôi phục quân Vua)"
 
         if candidate is None or not candidate.is_valid():
@@ -210,21 +295,37 @@ class BoardState:
             status_code = candidate.status() if candidate is not None else "Không xác định"
             return False, f"Bàn cờ không hợp lệ (status={status_code})"
 
+        if not used_history:
+            self.game_id += 1
         self.board = candidate
         self.revision += 1
         self.synced = True
         return True, "Đồng bộ thành công" + msg_detail
 
     def _reconcile_with_history(self, board_fen: str) -> chess.Board | None:
-        if self.board.board_fen() == board_fen:
+        try:
+            target_board = chess.Board(f"{board_fen} w - - 0 1")
+        except ValueError:
+            return None
+        target_sig = _board_piece_signature(target_board)
+        if _board_piece_signature(self.board) == target_sig:
             return self.board.copy(stack=True)
-        matches: list[chess.Board] = []
-        for move in self.board.legal_moves:
-            candidate = self.board.copy(stack=True)
-            candidate.push(move)
-            if candidate.board_fen() == board_fen:
-                matches.append(candidate)
-        return matches[0] if len(matches) == 1 else None
+
+        probe = self.board.copy(stack=True)
+        matched_move: chess.Move | None = None
+        for move in probe.legal_moves:
+            probe.push(move)
+            is_match = _board_piece_signature(probe) == target_sig
+            probe.pop()
+            if is_match:
+                if matched_move is not None:
+                    return None
+                matched_move = move
+
+        if matched_move is not None:
+            probe.push(matched_move)
+            return probe
+        return None
 
     @staticmethod
     def _resolve_ambiguous_board(

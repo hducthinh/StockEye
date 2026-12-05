@@ -12,6 +12,7 @@
 docs/
 ├── README.md                                      # Mục lục điều hướng trung tâm (file này)
 ├── PERFORMANCE_UPDATE_PLAN.md                     # Master Plan: Lộ trình cập nhật tối ưu toàn diện (Phase A -> E)
+├── IMPLEMENTATION_REPORT.md                       # Báo cáo kỹ thuật triển khai & số liệu benchmark thực tế (Phases A -> E)
 ├── optimization/                                  # Đặc tả kỹ thuật chi tiết cấp độ từng file / hàm / dòng code
 │   ├── 01_STOCKFISH_1MS_ENGINE.md                 # Stockfish mặc định 1ms, tối ưu UCI & EngineWorker
 │   ├── 02_VISION_CAPTURE_PIPELINE.md              # Vector hóa changed_squares, cache TemplateRecognizer & Adaptive FPS
@@ -49,3 +50,4 @@ docs/
 
 1. Đọc **[PERFORMANCE_UPDATE_PLAN.md](PERFORMANCE_UPDATE_PLAN.md)** để nắm thứ tự triển khai 5 Phase (A → E), danh mục file bị ảnh hưởng và quy trình kiểm thử không hồi quy (zero-regression).
 2. Khi thực thi từng phần, mở tài liệu tương ứng trong `docs/optimization/01_*.md` → `05_*.md` để đối chiếu chính xác tên hàm, số dòng, cấu trúc dữ liệu thay thế và các bài kiểm thử cần cập nhật/bổ sung.
+3. Xem **[IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md)** để tra cứu báo cáo nghiệm thu kỹ thuật toàn diện, bảng số liệu benchmark Trước vs Sau đo thực tế trên máy và kết quả kiểm thử tự động (`69 passed`).

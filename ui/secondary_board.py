@@ -3,8 +3,18 @@ from __future__ import annotations
 import math
 import chess
 import chess.svg
-from PyQt5.QtCore import QByteArray, QPointF, QRect, QRectF, Qt, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor, QFont, QKeySequence, QPainter, QPen, QPolygonF
+from PyQt5.QtCore import QByteArray, QPointF, QRectF, Qt, pyqtSignal
+from PyQt5.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QRadialGradient,
+)
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import QApplication, QMenu, QShortcut, QWidget
 
@@ -36,6 +46,9 @@ BOARD_COLORS = {
     "arrow red": "#ff5252be",
 }
 
+PIECE_SYMBOLS = ("P", "N", "B", "R", "Q", "K", "p", "n", "b", "r", "q", "k")
+LAST_MOVE_HIGHLIGHT_COLOR = QColor(245, 246, 130, 175)  # #f5f682 translucent yellow-green
+
 
 class EvalBarWidget(QWidget):
     """
@@ -52,7 +65,8 @@ class EvalBarWidget(QWidget):
     def set_score(self, score_str: str, orientation: chess.Color = chess.WHITE) -> None:
         self.score_str = str(score_str) if score_str else "0.00"
         self.orientation = orientation
-        self.update()
+        if self.isVisible():
+            self.update()
 
     @staticmethod
     def _parse_score_to_cp(score_str: str) -> float:
@@ -123,8 +137,8 @@ class EvalBarWidget(QWidget):
 
 class ChessBoardWidget(QWidget):
     """
-    Widget hiển thị bàn cờ SVG sắc nét với các mũi tên gợi ý và điểm số
-    đồng bộ màu sắc với bàn cờ thật.
+    Widget hiển thị bàn cờ sắc nét với bộ đệm QPixmap (nền 8x8 + 12 sprite quân cờ),
+    cùng các mũi tên gợi ý và điểm số đồng bộ màu sắc với bàn cờ thật.
     """
 
     def __init__(self, parent=None):
@@ -134,50 +148,112 @@ class ChessBoardWidget(QWidget):
         self.moves: list[dict] = []
         self.show_arrows = True
         self.last_move: chess.Move | None = None
-        self._dirty = True
-        self._cached_renderer: QSvgRenderer | None = None
-        self._cached_size = -1
 
-    def set_position(self, fen: str, orientation: chess.Color | None = None) -> None:
+        self._prev_board: chess.Board | None = None
+        self._pending_last_move_infer = False
+
+        self._board_bg_pixmap: QPixmap | None = None
+        self._board_bg_key: tuple[int, chess.Color, float] | None = None
+        self._piece_pixmaps: dict[str, QPixmap] = {}
+        self._piece_cache_key: tuple[int, float] | None = None
+
+    @staticmethod
+    def _infer_last_move(prev_board: chess.Board | None, new_board: chess.Board) -> chess.Move | None:
+        if prev_board is None or not prev_board.is_valid():
+            return None
+        target_sig = (
+            new_board.occupied,
+            new_board.occupied_co[chess.WHITE],
+            new_board.pawns,
+            new_board.knights,
+            new_board.bishops,
+            new_board.rooks,
+            new_board.queens,
+            new_board.kings,
+        )
+        probe = prev_board.copy(stack=False)
+        for m in probe.legal_moves:
+            probe.push(m)
+            matched = (
+                probe.occupied == target_sig[0]
+                and probe.occupied_co[chess.WHITE] == target_sig[1]
+                and probe.pawns == target_sig[2]
+                and probe.knights == target_sig[3]
+                and probe.bishops == target_sig[4]
+                and probe.rooks == target_sig[5]
+                and probe.queens == target_sig[6]
+                and probe.kings == target_sig[7]
+            )
+            probe.pop()
+            if matched:
+                return m
+        return None
+
+    def set_position(
+        self,
+        fen: str,
+        orientation: chess.Color | None = None,
+        last_move: chess.Move | str | None = None,
+    ) -> None:
         try:
             new_board = chess.Board(fen)
         except Exception:
             return
 
-        last_move = None
-        if self.board is not None and self.board.is_valid():
-            for m in self.board.legal_moves:
-                test_board = self.board.copy(stack=False)
-                test_board.push(m)
-                if test_board.board_fen() == new_board.board_fen():
-                    last_move = m
-                    break
+        resolved_last_move: chess.Move | None = None
+        if isinstance(last_move, chess.Move):
+            resolved_last_move = last_move
+            self._pending_last_move_infer = False
+            self._prev_board = None
+        elif isinstance(last_move, str):
+            stripped = last_move.strip()
+            if stripped:
+                try:
+                    resolved_last_move = chess.Move.from_uci(stripped)
+                except ValueError:
+                    resolved_last_move = None
+            self._pending_last_move_infer = False
+            self._prev_board = None
+        else:
+            if self.isVisible():
+                resolved_last_move = self._infer_last_move(self.board, new_board)
+                self._pending_last_move_infer = False
+                self._prev_board = None
+            else:
+                self._prev_board = self.board
+                self._pending_last_move_infer = True
 
-        self.last_move = last_move
+        self.last_move = resolved_last_move
         self.board = new_board
         if orientation is not None:
             self.orientation = orientation
-        self._dirty = True
-        self.update()
+        if self.isVisible():
+            self.update()
 
     def set_moves(self, moves: list[dict]) -> None:
         self.moves = list(moves or [])
-        self.update()
+        if self.isVisible():
+            self.update()
 
     def clear_moves(self) -> None:
         if self.moves:
             self.moves = []
-            self.update()
+            if self.isVisible():
+                self.update()
 
     def set_orientation(self, orientation: chess.Color) -> None:
         if self.orientation != orientation:
             self.orientation = orientation
-            self._dirty = True
-            self.update()
+            if self.isVisible():
+                self.update()
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._dirty = True
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._pending_last_move_infer:
+            self.last_move = self._infer_last_move(self._prev_board, self.board)
+            self._pending_last_move_infer = False
+            self._prev_board = None
+        self.update()
 
     def _square_geom(self, sq: int, side: float) -> tuple[QPointF, QRectF]:
         """Tính toán tâm và khung hình chữ nhật của ô cờ tương ứng với side và orientation."""
@@ -196,6 +272,97 @@ class ChessBoardWidget(QWidget):
         center = QPointF(sq_x + sq_size / 2.0, sq_y + sq_size / 2.0)
         rect = QRectF(sq_x, sq_y, sq_size, sq_size)
         return center, rect
+
+    def _ensure_board_bg_pixmap(self, side: int, dpr: float) -> QPixmap:
+        bg_key = (int(side), self.orientation, round(dpr, 3))
+        if self._board_bg_pixmap is not None and self._board_bg_key == bg_key:
+            return self._board_bg_pixmap
+
+        px_side = max(1, int(round(side * dpr)))
+        pixmap = QPixmap(px_side, px_side)
+        pixmap.setDevicePixelRatio(dpr)
+        pixmap.fill(QColor(BOARD_COLORS["margin"]))
+
+        scale = side / 390.0
+        light_color = QColor(BOARD_COLORS["square light"])
+        dark_color = QColor(BOARD_COLORS["square dark"])
+        coord_color = QColor(BOARD_COLORS["coord"])
+
+        p = QPainter(pixmap)
+        p.setRenderHint(QPainter.Antialiasing, False)
+
+        # Vẽ nền sáng phủ toàn bộ 8x8 rồi phủ các ô tối để không bị khe hở subpixel
+        board_origin = 15.0 * scale
+        board_span = 360.0 * scale
+        p.fillRect(QRectF(board_origin, board_origin, board_span, board_span), light_color)
+
+        for row in range(8):
+            y0 = (15 + row * 45) * scale
+            y1 = (15 + (row + 1) * 45) * scale
+            for col in range(8):
+                if (row + col) % 2 == 1:
+                    x0 = (15 + col * 45) * scale
+                    x1 = (15 + (col + 1) * 45) * scale
+                    p.fillRect(QRectF(x0, y0, x1 - x0, y1 - y0), dark_color)
+
+        # Vẽ nhãn tọa độ cột (a-h) và hàng (1-8) trên viền margin 15*scale
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        coord_font = QFont("Segoe UI")
+        coord_font.setBold(True)
+        coord_font.setPixelSize(max(8, int(round(10.0 * scale))))
+        p.setFont(coord_font)
+        p.setPen(coord_color)
+
+        margin_px = 15.0 * scale
+        sq_span = 45.0 * scale
+        far_margin = 375.0 * scale
+
+        for col in range(8):
+            file_idx = col if self.orientation == chess.WHITE else 7 - col
+            file_label = chess.FILE_NAMES[file_idx]
+            x = (15 + col * 45) * scale
+            p.drawText(QRectF(x, 0.0, sq_span, margin_px), Qt.AlignCenter, file_label)
+            p.drawText(QRectF(x, far_margin, sq_span, margin_px), Qt.AlignCenter, file_label)
+
+        for row in range(8):
+            rank_idx = 7 - row if self.orientation == chess.WHITE else row
+            rank_label = chess.RANK_NAMES[rank_idx]
+            y = (15 + row * 45) * scale
+            p.drawText(QRectF(0.0, y, margin_px, sq_span), Qt.AlignCenter, rank_label)
+            p.drawText(QRectF(far_margin, y, margin_px, sq_span), Qt.AlignCenter, rank_label)
+
+        p.end()
+        self._board_bg_pixmap = pixmap
+        self._board_bg_key = bg_key
+        return pixmap
+
+    def _ensure_piece_pixmaps(self, side: int, dpr: float) -> dict[str, QPixmap]:
+        sq_size = 45.0 * (side / 390.0)
+        sq_px = max(1, int(round(sq_size * dpr)))
+        piece_key = (sq_px, round(dpr, 3))
+        if self._piece_pixmaps and self._piece_cache_key == piece_key:
+            return self._piece_pixmaps
+
+        pixmaps: dict[str, QPixmap] = {}
+        target_rect = QRectF(0.0, 0.0, float(sq_px), float(sq_px))
+        for sym in PIECE_SYMBOLS:
+            piece = chess.Piece.from_symbol(sym)
+            svg_str = chess.svg.piece(piece, size=sq_px)
+            renderer = QSvgRenderer(QByteArray(svg_str.encode("utf-8")))
+            pm = QPixmap(sq_px, sq_px)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            if renderer.isValid():
+                renderer.render(p, target_rect)
+            p.end()
+            pm.setDevicePixelRatio(dpr)
+            pixmaps[sym] = pm
+
+        self._piece_pixmaps = pixmaps
+        self._piece_cache_key = piece_key
+        return pixmaps
 
     def _draw_arrows_and_scores(self, painter: QPainter, side: float) -> None:
         scale = side / 390.0
@@ -306,37 +473,61 @@ class ChessBoardWidget(QWidget):
             except Exception:
                 pass
 
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
+    def render_board(self, painter: QPainter, side: int, dpr: float) -> None:
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
+        bg_pixmap = self._ensure_board_bg_pixmap(side, dpr)
+        piece_pixmaps = self._ensure_piece_pixmaps(side, dpr)
+
+        painter.drawPixmap(
+            QRectF(0.0, 0.0, float(side), float(side)),
+            bg_pixmap,
+            QRectF(0.0, 0.0, float(bg_pixmap.width()), float(bg_pixmap.height())),
+        )
+
+        valid_board = self.board is not None and self.board.is_valid()
+        render_target = self.board if valid_board else chess.Board()
+
+        # Highlight nước đi gần nhất (#f5f682 / vàng xanh bán trong suốt)
+        if self.last_move is not None:
+            for sq in {self.last_move.from_square, self.last_move.to_square}:
+                _, sq_rect = self._square_geom(sq, side)
+                painter.fillRect(sq_rect, LAST_MOVE_HIGHLIGHT_COLOR)
+
+        # Highlight ô Vua đang bị chiếu
+        if valid_board and self.board.is_check():
+            check_sq = self.board.king(self.board.turn)
+            if check_sq is not None:
+                center, sq_rect = self._square_geom(check_sq, side)
+                grad = QRadialGradient(center, sq_rect.width() * 0.55)
+                grad.setColorAt(0.0, QColor(255, 0, 0, 235))
+                grad.setColorAt(0.55, QColor(231, 0, 0, 180))
+                grad.setColorAt(1.0, QColor(169, 0, 0, 0))
+                painter.fillRect(sq_rect, QBrush(grad))
+
+        # Blit các QPixmap quân cờ đang hiện diện trên bàn
+        for sq, piece in render_target.piece_map().items():
+            pm = piece_pixmaps.get(piece.symbol())
+            if pm is not None:
+                _, sq_rect = self._square_geom(sq, side)
+                painter.drawPixmap(
+                    sq_rect,
+                    pm,
+                    QRectF(0.0, 0.0, float(pm.width()), float(pm.height())),
+                )
+
+        # Vẽ mũi tên và điểm số sắc nét bằng QPainter
+        if self.show_arrows and self.moves and valid_board:
+            self._draw_arrows_and_scores(painter, float(side))
+
+    def paintEvent(self, event) -> None:
         side = min(self.width(), self.height())
         if side < 50:
             return
-
-        if self._dirty or self._cached_size != side or self._cached_renderer is None:
-            check_sq = None
-            if self.board.is_valid() and self.board.is_check():
-                check_sq = self.board.king(self.board.turn)
-
-            svg_data = chess.svg.board(
-                self.board if self.board.is_valid() else chess.Board(),
-                orientation=self.orientation,
-                lastmove=self.last_move,
-                check=check_sq,
-                size=side,
-                colors=BOARD_COLORS,
-            )
-            self._cached_renderer = QSvgRenderer(QByteArray(svg_data.encode("utf-8")))
-            self._cached_size = side
-            self._dirty = False
-
-        if self._cached_renderer and self._cached_renderer.isValid():
-            self._cached_renderer.render(painter, QRectF(0, 0, side, side))
-
-        # Vẽ mũi tên và điểm số sắc nét bằng QPainter
-        if self.show_arrows and self.moves and self.board.is_valid():
-            self._draw_arrows_and_scores(painter, side)
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        painter = QPainter(self)
+        self.render_board(painter, side, dpr)
 
 
 class SecondaryBoardUI(QWidget):
@@ -392,6 +583,8 @@ class SecondaryBoardUI(QWidget):
         if not self._has_positioned:
             self.align_below()
             self._has_positioned = True
+        self.board_widget.update()
+        self.eval_bar.update()
 
     def align_below(self, panel: QWidget | None = None) -> None:
         """
@@ -497,7 +690,8 @@ class SecondaryBoardUI(QWidget):
         new_orientation = chess.BLACK if self.board_widget.orientation == chess.WHITE else chess.WHITE
         self.board_widget.set_orientation(new_orientation)
         self.eval_bar.orientation = new_orientation
-        self.eval_bar.update()
+        if self.isVisible():
+            self.eval_bar.update()
 
     def _toggle_always_on_top(self, checked: bool) -> None:
         was_visible = self.isVisible()
@@ -509,16 +703,22 @@ class SecondaryBoardUI(QWidget):
         self.config["secondary_board"]["always_on_top"] = checked
         self.always_on_top_changed.emit(checked)
 
-    def update_board(self, fen: str, orientation: str | None = None) -> None:
+    def update_board(
+        self,
+        fen: str,
+        orientation: str | None = None,
+        last_move: chess.Move | str | None = None,
+    ) -> None:
         """Cập nhật thế cờ mới và tự động xoay bàn cờ nếu bật auto_orientation."""
         color = None
         if orientation and self.auto_orientation:
             color = chess.WHITE if orientation.lower() == "white" else chess.BLACK
 
-        self.board_widget.set_position(fen, color)
+        self.board_widget.set_position(fen, color, last_move=last_move)
         if color is not None:
             self.eval_bar.orientation = color
-            self.eval_bar.update()
+            if self.isVisible():
+                self.eval_bar.update()
 
     def update_analysis(self, revision: int, moves: list[dict]) -> None:
         """Cập nhật các nước gợi ý từ Engine."""
@@ -539,7 +739,8 @@ class SecondaryBoardUI(QWidget):
         color = chess.WHITE if orientation_str.lower() == "white" else chess.BLACK
         self.board_widget.set_orientation(color)
         self.eval_bar.orientation = color
-        self.eval_bar.update()
+        if self.isVisible():
+            self.eval_bar.update()
 
     def set_status(self, text: str, turn: chess.Color | None = None) -> None:
         pass

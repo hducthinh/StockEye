@@ -192,3 +192,163 @@ def test_worker_flip_orientation():
     assert worker.config["lock_orientation"] is True
 
 
+def _legacy_changed_squares_for_move(board: chess.Board, move: chess.Move) -> frozenset[str]:
+    after = board.copy(stack=False)
+    after.push(move)
+    return frozenset(
+        chess.square_name(sq)
+        for sq in chess.SQUARES
+        if board.piece_at(sq) != after.piece_at(sq)
+    )
+
+
+def test_move_changed_bb_special_moves_and_kiwipete_equivalence():
+    from core.tracker import move_changed_bb
+
+    # 1. Black En Passant (3 bits)
+    ep_black = chess.Board("7k/8/8/8/3pP3/8/8/7K b - e3 0 1")
+    mv_ep_b = chess.Move.from_uci("d4e3")
+    assert chess.popcount(move_changed_bb(ep_black, mv_ep_b)) == 3
+    assert changed_squares_for_move(ep_black, mv_ep_b) == {"d4", "e4", "e3"}
+    assert resolve(ep_black.fen(), {"d4", "e4", "e3"}) == mv_ep_b
+
+    # 2. White & Black Queenside and Kingside Castling (4 bits each)
+    castle_w = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+    mv_wq = chess.Move.from_uci("e1c1")
+    assert chess.popcount(move_changed_bb(castle_w, mv_wq)) == 4
+    assert changed_squares_for_move(castle_w, mv_wq) == {"a1", "c1", "d1", "e1"}
+    assert resolve(castle_w.fen(), {"a1", "c1", "d1", "e1"}) == mv_wq
+
+    castle_b = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1")
+    for uci, expected in (
+        ("e8g8", {"e8", "f8", "g8", "h8"}),
+        ("e8c8", {"a8", "c8", "d8", "e8"}),
+    ):
+        mv = chess.Move.from_uci(uci)
+        assert chess.popcount(move_changed_bb(castle_b, mv)) == 4
+        assert changed_squares_for_move(castle_b, mv) == expected
+        assert resolve(castle_b.fen(), expected) == mv
+
+    # 3. Capture promotion + underpromotion resolution with recognizer stub
+    promo_board = chess.Board("3r3k/4P3/8/8/8/8/8/7K w - - 0 1")
+    for promo_uci in ("e7e8q", "e7e8n", "e7d8q", "e7d8n"):
+        mv_p = chess.Move.from_uci(promo_uci)
+        assert chess.popcount(move_changed_bb(promo_board, mv_p)) == 2
+        assert changed_squares_for_move(promo_board, mv_p) == _legacy_changed_squares_for_move(
+            promo_board, mv_p
+        )
+
+    class _StubKnightRecognizer:
+        def classify_square(self, _img):
+            return "wn", 0.99, False
+
+    import numpy as np
+    underpromo = LegalMoveResolver().resolve(
+        promo_board,
+        {"e7", "d8"},
+        destination_image=np.zeros((64, 64, 3), dtype=np.uint8),
+        recognizer=_StubKnightRecognizer(),
+    )
+    assert underpromo.move == chess.Move.from_uci("e7d8n")
+
+    # 4. Exhaustive equivalence across all legal moves on KiwiPete tactical position
+    kiwipete = chess.Board(
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+    )
+    for mv in kiwipete.legal_moves:
+        assert changed_squares_for_move(kiwipete, mv) == _legacy_changed_squares_for_move(
+            kiwipete, mv
+        )
+
+    # 5. Invalid square name rejected gracefully
+    bad = LegalMoveResolver().resolve(chess.Board(), ["e2", "z9"])
+    assert bad.move is None
+    assert bad.reason is not None
+
+
+def test_reconcile_from_starting_board_zobrist_pruning():
+    import time
+    from core.tracker import reconcile_from_starting_board
+
+    # Transposition-rich 4-ply opening (1. Nf3 Nc6 2. e4 e5)
+    target = chess.Board()
+    for uci in ("g1f3", "b8c6", "e2e4", "e7e5"):
+        target.push_uci(uci)
+
+    reconciled = reconcile_from_starting_board(target.board_fen(), max_depth=4)
+    assert reconciled is not None
+    assert reconciled.board_fen() == target.board_fen()
+    assert reconciled.turn == chess.WHITE
+    assert len(reconciled.move_stack) == 4
+    assert reconciled.has_kingside_castling_rights(chess.WHITE)
+    assert reconciled.has_queenside_castling_rights(chess.BLACK)
+
+    # Unreachable position with <= 8 changed squares vs starting board (kings swapped)
+    impossible = chess.Board()
+    impossible.set_piece_at(chess.E1, chess.Piece(chess.QUEEN, chess.WHITE))
+    impossible.set_piece_at(chess.D1, chess.Piece(chess.KING, chess.WHITE))
+    t0 = time.perf_counter()
+    none_res = reconcile_from_starting_board(impossible.board_fen(), max_depth=4)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert none_res is None
+    assert elapsed_ms < 100.0
+
+
+def test_board_state_game_id_and_snapshot():
+    from core.tracker import BoardSnapshot
+
+    state = BoardState("white")
+    assert state.game_id == 1
+
+    snap0 = state.snapshot()
+    assert isinstance(snap0, BoardSnapshot)
+    assert snap0.revision == 0
+    assert snap0.game_id == 1
+    assert snap0.turn == chess.WHITE
+    assert snap0.is_valid is True
+    assert snap0.last_move_uci is None
+    assert snap0.fen == state.board.fen()
+
+    # 1. push() preserves game_id and populates last_move_uci
+    rev1 = state.push(chess.Move.from_uci("e2e4"))
+    assert rev1 == 1
+    assert state.game_id == 1
+    snap1 = state.snapshot()
+    assert snap1.revision == 1
+    assert snap1.game_id == 1
+    assert snap1.turn == chess.BLACK
+    assert snap1.last_move_uci == "e2e4"
+    # Mutating board_copy does not mutate internal BoardState.board
+    snap1.board_copy.push_uci("e7e5")
+    assert state.board.turn == chess.BLACK
+
+    # 2. 1-move forward history resync preserves game_id
+    after_e5 = state.board.copy(stack=True)
+    after_e5.push_uci("e7e5")
+    ok, _ = state.resync(RecognitionResult(after_e5.board_fen(), 0.95, ()))
+    assert ok
+    assert state.game_id == 1
+    assert state.snapshot().last_move_uci == "e7e5"
+
+    # 3. Failed resync leaves game_id and revision untouched
+    prev_rev = state.revision
+    ok_bad, _ = state.resync(RecognitionResult("8/8/8/8/8/8/8/8", 0.95, ()))
+    assert not ok_bad
+    assert state.game_id == 1
+    assert state.revision == prev_rev
+
+    # 4. Resync to unrelated puzzle position increments game_id
+    puzzle_fen = "7k/5Q2/6K1/8/8/8/8/8"
+    ok_puz, _ = state.resync(RecognitionResult(puzzle_fen, 0.95, ()))
+    assert ok_puz
+    assert state.game_id == 2
+    snap_puz = state.snapshot()
+    assert snap_puz.game_id == 2
+    assert snap_puz.last_move_uci is None
+
+    # 5. Resync back to starting position (new game) increments game_id again
+    ok_new, _ = state.resync(RecognitionResult(chess.STARTING_BOARD_FEN, 0.95, ()))
+    assert ok_new
+    assert state.game_id == 3
+
+

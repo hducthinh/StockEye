@@ -327,3 +327,173 @@ def test_secondary_board_align_below():
     panel.close()
     secondary.close_permanently()
 
+
+def test_overlay_set_target_bbox_and_cached_resources():
+    from PyQt5.QtCore import QRect
+    from PyQt5.QtGui import QImage, QPainter
+    from ui.overlay import OVERLAY_MARGIN, OverlayUI
+
+    app = QApplication.instance() or QApplication([])
+    assert OVERLAY_MARGIN == 48
+    assert OverlayUI.OVERLAY_MARGIN == 48
+
+    bbox = {"left": 200, "top": 150, "width": 728, "height": 728}
+    overlay = OverlayUI(bbox)
+    assert overlay.geometry() == QRect(
+        200 - OVERLAY_MARGIN,
+        150 - OVERLAY_MARGIN,
+        728 + OVERLAY_MARGIN * 2,
+        728 + OVERLAY_MARGIN * 2,
+    )
+
+    # Cached Qt resources must exist and remain stable across paints
+    font_ref = overlay._score_font
+    pens_ref = overlay._arrow_pens
+    shadow_ref = overlay._text_shadow_pen
+    text_ref = overlay._text_pen
+    assert len(overlay._arrow_colors) == 4
+    assert len(overlay._arrow_pens) == 4
+
+    overlay.update_moves([((250, 600), (250, 500), "+1.25"), ((300, 600), (350, 450), "M3")])
+    assert len(overlay.moves_to_draw) == 2
+    overlay.paintEvent(None)
+    assert overlay._score_font is font_ref
+    assert overlay._arrow_pens is pens_ref
+    assert overlay._text_shadow_pen is shadow_ref
+    assert overlay._text_pen is text_ref
+
+    # Updating target bbox resizes/moves overlay cleanly
+    new_bbox = {"left": 300, "top": 100, "width": 400, "height": 400}
+    overlay.set_target_bbox(new_bbox)
+    assert overlay.geometry() == QRect(252, 52, 496, 496)
+
+    # Fallback to virtual desktop when bbox is None
+    overlay.set_target_bbox(None)
+    screens = QApplication.screens()
+    if screens:
+        expected = QRect(screens[0].geometry())
+        for s in screens[1:]:
+            expected = expected.united(s.geometry())
+        assert overlay.geometry() == expected
+
+    overlay.clear_moves()
+    assert overlay.moves_to_draw == []
+    overlay.close()
+
+
+def test_chessboard_widget_pixmap_cache_and_dpr_reuse():
+    from PyQt5.QtGui import QImage, QPainter
+    from ui.secondary_board import ChessBoardWidget, PIECE_SYMBOLS
+
+    app = QApplication.instance() or QApplication([])
+    widget = ChessBoardWidget()
+    widget.resize(390, 390)
+    widget.set_position(chess.STARTING_FEN, chess.WHITE, last_move="")
+
+    img = QImage(390, 390, QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    p = QPainter(img)
+    widget.render_board(p, 390, 1.0)
+    p.end()
+
+    assert widget._board_bg_pixmap is not None
+    assert set(widget._piece_pixmaps.keys()) == set(PIECE_SYMBOLS)
+    bg_obj_1 = widget._board_bg_pixmap
+    pieces_dict_1 = widget._piece_pixmaps
+
+    # Playing a move at the same size & orientation must reuse BOTH cached pixmaps
+    b = chess.Board()
+    b.push_san("e4")
+    widget.set_position(b.fen(), chess.WHITE, last_move="e2e4")
+    p = QPainter(img)
+    widget.render_board(p, 390, 1.0)
+    p.end()
+
+    assert widget._board_bg_pixmap is bg_obj_1
+    assert widget._piece_pixmaps is pieces_dict_1
+
+    # Flipping orientation at the same size rebuilds board background ONLY, reusing piece sprites
+    widget.set_orientation(chess.BLACK)
+    p = QPainter(img)
+    widget.render_board(p, 390, 1.0)
+    p.end()
+
+    assert widget._board_bg_pixmap is not bg_obj_1
+    assert widget._piece_pixmaps is pieces_dict_1
+
+    # Changing DPR (or square size) rebuilds both at High-DPI resolution, including check highlight
+    b_check = chess.Board("rnb1kbnr/pppp1ppp/8/4p3/5PPq/8/PPPPP2P/RNBQKBNR w KQkq - 1 3")
+    assert b_check.is_check()
+    widget.set_position(b_check.fen(), chess.WHITE, last_move="d8h4")
+    hidpi_img = QImage(585, 585, QImage.Format_ARGB32_Premultiplied)
+    hidpi_img.setDevicePixelRatio(1.5)
+    hidpi_img.fill(0)
+    p = QPainter(hidpi_img)
+    widget.render_board(p, 390, 1.5)
+    p.end()
+
+    assert widget._piece_pixmaps is not pieces_dict_1
+    assert abs(widget._board_bg_pixmap.devicePixelRatio() - 1.5) < 0.01
+    assert abs(widget._piece_pixmaps["K"].devicePixelRatio() - 1.5) < 0.01
+
+
+def test_secondary_board_last_move_variants_and_hidden_deferred_sync(monkeypatch):
+    from ui.secondary_board import ChessBoardWidget
+
+    app = QApplication.instance() or QApplication([])
+    infer_calls = []
+    orig_infer = ChessBoardWidget._infer_last_move
+
+    def tracked_infer(prev_board, new_board):
+        infer_calls.append((prev_board, new_board))
+        return orig_infer(prev_board, new_board)
+
+    monkeypatch.setattr(ChessBoardWidget, "_infer_last_move", staticmethod(tracked_infer))
+
+    board_ui = SecondaryBoardUI({"secondary_board": {"enabled": True, "always_on_top": False}})
+    board_ui.show()
+    app.processEvents()
+
+    b = chess.Board()
+    b.push_san("e4")
+
+    # 1. Explicit UCI string skips legal-move search
+    board_ui.update_board(b.fen(), "white", last_move="e2e4")
+    assert board_ui.board_widget.last_move == chess.Move.from_uci("e2e4")
+    assert len(infer_calls) == 0
+
+    # 2. Explicit chess.Move object skips legal-move search
+    b.push_san("e5")
+    board_ui.update_board(b.fen(), "white", last_move=chess.Move.from_uci("e7e5"))
+    assert board_ui.board_widget.last_move == chess.Move.from_uci("e7e5")
+    assert len(infer_calls) == 0
+
+    # 3. Explicit empty string "" (fresh resync) clears last_move and skips legal-move search
+    board_ui.update_board(chess.STARTING_FEN, "white", last_move="")
+    assert board_ui.board_widget.last_move is None
+    assert len(infer_calls) == 0
+
+    # 4. Hidden SecondaryBoardUI defers fallback legal-move inference until shown
+    board_ui.hide()
+    app.processEvents()
+    assert board_ui.isVisible() is False
+
+    b2 = chess.Board()
+    b2.push_san("d4")
+    board_ui.update_board(b2.fen(), "white")  # last_move=None while hidden
+    board_ui.update_analysis(5, [{"move": "d7d5", "score": "+0.25"}])
+    assert len(infer_calls) == 0
+    assert board_ui.board_widget.board.fen() == b2.fen()
+    assert board_ui.eval_bar.score_str == "+0.25"
+
+    # Showing the window resolves the deferred last_move and syncs display
+    board_ui.show()
+    app.processEvents()
+    assert len(infer_calls) == 1
+    assert board_ui.board_widget.last_move == chess.Move.from_uci("d2d4")
+    assert len(board_ui.board_widget.moves) == 1
+    assert board_ui.eval_bar.score_str == "+0.25"
+
+    board_ui.close_permanently()
+
+

@@ -52,13 +52,81 @@ class AppCoordinator(QObject):
         self.secondary_board = secondary_board
         self.current_revision = -1
         self.current_fen = None
+        self.current_snapshot = None
         self.orientation = capture.orientation
         self.selected_side = tracker.state.selected_side
         self.active_preset = tracker.config.get("active_preset", "standard")
         self.current_drawing = []
 
+    def _is_my_turn(self, turn: bool) -> bool:
+        suggest_for = self.panel.config.get("suggest_for", "mine")
+        return (
+            suggest_for == "both"
+            or (suggest_for == "mine" and turn == (chess.WHITE if self.orientation == "white" else chess.BLACK))
+            or (suggest_for == "white" and turn == chess.WHITE)
+            or (suggest_for == "black" and turn == chess.BLACK)
+        )
+
+    def _submit_analysis(
+        self,
+        revision: int,
+        fen: str,
+        board: chess.Board | None = None,
+        game_id: int = 0,
+    ) -> None:
+        try:
+            self.engine.submit(revision, fen, board=board, game_id=game_id)
+        except TypeError:
+            self.engine.submit(revision, fen)
+
+    @pyqtSlot(object)
+    def on_board_snapshot(self, snapshot) -> None:
+        self.current_snapshot = snapshot
+        self.current_revision = snapshot.revision
+        self.current_fen = snapshot.fen
+        self.current_drawing = []
+        self.overlay.clear_moves()
+
+        if self.secondary_board:
+            last_move_arg = snapshot.last_move_uci if snapshot.last_move_uci is not None else ""
+            try:
+                self.secondary_board.update_board(
+                    snapshot.fen, self.orientation, last_move=last_move_arg
+                )
+            except TypeError:
+                self.secondary_board.update_board(snapshot.fen, self.orientation)
+            self.secondary_board.clear_moves()
+
+        if not snapshot.is_valid:
+            return
+
+        if not self._is_my_turn(snapshot.turn):
+            self.panel.set_status("Đang đợi đối thủ đi...", True)
+            if self.secondary_board:
+                self.secondary_board.set_status("Đang đợi đối thủ đi...", snapshot.turn)
+            return
+
+        self.panel.set_status("Đến lượt bạn — đang tính gợi ý...", True)
+        if self.secondary_board:
+            self.secondary_board.set_status("Đến lượt bạn — đang tính gợi ý...", snapshot.turn)
+        self._submit_analysis(
+            snapshot.revision,
+            snapshot.fen,
+            board=snapshot.board_copy,
+            game_id=snapshot.game_id,
+        )
+
     @pyqtSlot(int, str)
     def on_board_updated(self, revision: int, fen: str) -> None:
+        if (
+            self.current_snapshot is not None
+            and self.current_snapshot.revision == revision
+            and self.current_snapshot.fen == fen
+        ):
+            self.on_board_snapshot(self.current_snapshot)
+            return
+
+        self.current_snapshot = None
         self.current_revision = revision
         self.current_fen = fen
         self.current_drawing = []
@@ -75,15 +143,7 @@ class AppCoordinator(QObject):
         if not board.is_valid():
             return
 
-        suggest_for = self.panel.config.get("suggest_for", "mine")
-        is_my_turn = (
-            suggest_for == "both"
-            or (suggest_for == "mine" and board.turn == (chess.WHITE if self.orientation == "white" else chess.BLACK))
-            or (suggest_for == "white" and board.turn == chess.WHITE)
-            or (suggest_for == "black" and board.turn == chess.BLACK)
-        )
-
-        if not is_my_turn:
+        if not self._is_my_turn(board.turn):
             self.panel.set_status("Đang đợi đối thủ đi...", True)
             if self.secondary_board:
                 self.secondary_board.set_status("Đang đợi đối thủ đi...", board.turn)
@@ -92,7 +152,7 @@ class AppCoordinator(QObject):
         self.panel.set_status("Đến lượt bạn — đang tính gợi ý...", True)
         if self.secondary_board:
             self.secondary_board.set_status("Đến lượt bạn — đang tính gợi ý...", board.turn)
-        self.engine.submit(revision, fen)
+        self._submit_analysis(revision, fen, board=board, game_id=0)
 
     @pyqtSlot(int, list)
     def on_analysis_ready(self, revision: int, moves: list) -> None:
@@ -135,9 +195,12 @@ class AppCoordinator(QObject):
         )
         if bbox_changed:
             self.capture.set_geometry(new_bbox, config["board_orientation"])
+            if hasattr(self.overlay, "set_target_bbox"):
+                self.overlay.set_target_bbox(new_bbox)
         if geometry_changed:
             self.orientation = config["board_orientation"]
             self.selected_side = config["selected_side"]
+            self.current_snapshot = None
             self.tracker.update_side_and_orientation(
                 self.selected_side, self.orientation, lock=config.get("lock_orientation", False)
             )
@@ -151,22 +214,50 @@ class AppCoordinator(QObject):
             if self.secondary_board:
                 self.secondary_board.clear_moves()
         elif self.current_fen and self.current_revision != -1:
-            self.on_board_updated(self.current_revision, self.current_fen)
+            if (
+                self.current_snapshot is not None
+                and self.current_snapshot.revision == self.current_revision
+                and self.current_snapshot.fen == self.current_fen
+            ):
+                self.on_board_snapshot(self.current_snapshot)
+            else:
+                self.on_board_updated(self.current_revision, self.current_fen)
 
     @pyqtSlot(str)
     def on_orientation_detected(self, side: str) -> None:
-        if self.panel.config.get("lock_orientation", False):
+        if side not in {"white", "black"}:
             return
+        if self.panel.config.get("permanent_lock_orientation", False):
+            return
+        prev_orientation = self.orientation
         self.orientation = side
         self.selected_side = side
         self.panel.apply_detected_side(side)
         if self.secondary_board:
             self.secondary_board.set_orientation(side)
+        if prev_orientation != side and self.current_snapshot is not None:
+            if self._is_my_turn(self.current_snapshot.turn):
+                self.panel.set_status("Đến lượt bạn — đang tính gợi ý...", True)
+                if self.secondary_board:
+                    self.secondary_board.set_status(
+                        "Đến lượt bạn — đang tính gợi ý...", self.current_snapshot.turn
+                    )
+            else:
+                self.current_drawing = []
+                self.overlay.clear_moves()
+                if self.secondary_board:
+                    self.secondary_board.clear_moves()
+                self.panel.set_status("Đang đợi đối thủ đi...", True)
+                if self.secondary_board:
+                    self.secondary_board.set_status(
+                        "Đang đợi đối thủ đi...", self.current_snapshot.turn
+                    )
 
     @pyqtSlot(str)
     def on_flip_orientation(self, new_side: str) -> None:
         self.orientation = new_side
         self.selected_side = new_side
+        self.current_snapshot = None
         self.capture.set_geometry(self.capture.bbox, new_side)
         self.tracker.update_side_and_orientation(new_side, new_side, lock=True)
         self.current_drawing = []
@@ -174,7 +265,6 @@ class AppCoordinator(QObject):
             self.secondary_board.set_orientation(new_side)
             self.secondary_board.clear_moves()
         self.overlay.clear_moves()
-
 
     @pyqtSlot(bool)
     def on_toggle_arrows(self, enabled: bool) -> None:
@@ -189,6 +279,8 @@ def main() -> int:
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     init_process_guard()
     config = save_config(load_config())
+    if not config.get("permanent_lock_orientation", False):
+        config["lock_orientation"] = False
     app = QApplication(sys.argv)
     app.setApplicationName("StockEye")
 
@@ -202,10 +294,12 @@ def main() -> int:
     capture = BoardCapture(config["bbox"], config["board_orientation"])
     frame_queue = queue.Queue(maxsize=1)
     capture_worker = CaptureWorker(capture, frame_queue, config["capture_fps"])
-    tracker = BoardTrackingWorker(capture, frame_queue, config)
+    tracker = BoardTrackingWorker(
+        capture, frame_queue, config, capture_worker=capture_worker
+    )
     engine = EngineWorker(config)
 
-    overlay = OverlayUI()
+    overlay = OverlayUI(config["bbox"])
     overlay.show()
     if not overlay.enable_capture_exclusion():
         QMessageBox.critical(
@@ -228,12 +322,14 @@ def main() -> int:
         if "secondary_board" not in config:
             config["secondary_board"] = {}
         config["secondary_board"]["enabled"] = visible
+        panel.config.setdefault("secondary_board", {})["enabled"] = visible
         save_config(config)
 
     def on_secondary_board_always_on_top_changed(checked: bool) -> None:
         if "secondary_board" not in config:
             config["secondary_board"] = {}
         config["secondary_board"]["always_on_top"] = checked
+        panel.config.setdefault("secondary_board", {})["always_on_top"] = checked
         save_config(config)
 
     secondary_board.visibility_changed.connect(on_secondary_board_visibility_changed)
@@ -241,7 +337,7 @@ def main() -> int:
 
     coordinator = AppCoordinator(capture, tracker, engine, overlay, panel, secondary_board)
 
-    tracker.board_updated.connect(coordinator.on_board_updated, Qt.QueuedConnection)
+    tracker.snapshot_updated.connect(coordinator.on_board_snapshot, Qt.QueuedConnection)
     tracker.orientation_detected.connect(coordinator.on_orientation_detected, Qt.QueuedConnection)
     tracker.status_changed.connect(panel.set_status, Qt.QueuedConnection)
     tracker.status_changed.connect(secondary_board.on_tracker_status, Qt.QueuedConnection)
@@ -257,9 +353,12 @@ def main() -> int:
 
     panel.resync_requested.connect(tracker.request_resync)
     panel.pause_changed.connect(tracker.set_paused)
+    panel.pause_changed.connect(capture_worker.set_paused)
     panel.settings_changed.connect(coordinator.on_settings_changed)
     panel.flip_orientation_requested.connect(coordinator.on_flip_orientation)
     panel.secondary_board_requested.connect(secondary_board.toggle_visibility)
+    if hasattr(panel, "flush_config"):
+        app.aboutToQuit.connect(panel.flush_config)
     panel.exit_requested.connect(app.quit)
     panel.toggle_arrows_requested.connect(coordinator.on_toggle_arrows)
     secondary_board.flip_orientation_requested.connect(panel.trigger_flip_orientation)
@@ -303,6 +402,8 @@ def main() -> int:
     hotkey_worker.start()
     exit_code = app.exec_()
 
+    if hasattr(panel, "flush_config"):
+        panel.flush_config()
     hotkey_worker.stop()
     capture_worker.stop()
     tracker.stop()
