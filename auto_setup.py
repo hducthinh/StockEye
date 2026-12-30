@@ -6,6 +6,7 @@ import time
 import sys
 import glob
 
+from core.capture import ensure_royal_templates
 from core.config import load_config, save_config, templates_dir, preset_templates_dir
 
 def find_board_auto(img_bgr):
@@ -234,30 +235,7 @@ def extract_piece_templates(board_img, detected_color, preset: str = "standard")
         cv2.imwrite(str(template_root / f"{label}.png"), square)
 
     # Tự động tạo mẫu đối lập cho 4 quân Vua và Hậu (để nhận diện chuẩn trên cả ô sáng và ô tối)
-    empty_l = cv2.imread(str(template_root / "empty_light.png"))
-    empty_d = cv2.imread(str(template_root / "empty_dark.png"))
-    if empty_l is not None and empty_d is not None:
-        def _synth_opp(src_name, src_bg, dst_bg, dst_name):
-            src_path = template_root / src_name
-            if not src_path.exists():
-                return
-            src_img = cv2.imread(str(src_path))
-            if src_img is None:
-                return
-            h_p, w_p = src_img.shape[:2]
-            s_bg = cv2.resize(src_bg, (w_p, h_p))
-            d_bg = cv2.resize(dst_bg, (w_p, h_p))
-            diff_max = np.max(cv2.absdiff(src_img, s_bg), axis=2)
-            mask = (diff_max > 18).astype(np.uint8)
-            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-            res = d_bg.copy()
-            res[mask > 0] = src_img[mask > 0]
-            cv2.imwrite(str(template_root / dst_name), res)
-
-        _synth_opp("bk_0_4.png", empty_l, empty_d, "bk_0_3.png")
-        _synth_opp("bq_0_3.png", empty_d, empty_l, "bq_0_4.png")
-        _synth_opp("wk_7_4.png", empty_d, empty_l, "wk_7_3.png")
-        _synth_opp("wq_7_3.png", empty_l, empty_d, "wq_7_4.png")
+    ensure_royal_templates(template_root)
 
     print(f"[+] Đã trích xuất thành công {count} ảnh mẫu quân cờ vào thư mục '{template_root}'!")
     return count

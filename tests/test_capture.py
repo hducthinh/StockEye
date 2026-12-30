@@ -122,32 +122,41 @@ def _legacy_changed_squares(
 
 
 def _build_synthetic_starting_board(preset: str = "standard", orientation: str = "white") -> np.ndarray:
+    import chess
+    from core.capture import PIECE_TO_FEN
+
     rec = TemplateRecognizer(preset=preset)
     d = rec.directory
     empty_l = cv2.resize(cv2.imread(str(d / "empty_light.png")), (91, 91))
     empty_d = cv2.resize(cv2.imread(str(d / "empty_dark.png")), (91, 91))
-    white_board = np.zeros((728, 728, 3), dtype=np.uint8)
-    for r in range(8):
-        for c in range(8):
-            white_board[r * 91:(r + 1) * 91, c * 91:(c + 1) * 91] = (
-                empty_l if (r + c) % 2 == 0 else empty_d
-            )
-    for p in d.glob("*.png"):
+
+    by_sym_parity: dict[tuple[str, int], np.ndarray] = {}
+    for p in sorted(d.glob("*.png")):
         if "empty" in p.name:
             continue
         parts = p.stem.lower().split("_")
         pt = parts[0]
-        r, c = int(parts[1]), int(parts[2])
-        if (
-            (pt == "bk" and c != 4)
-            or (pt == "bq" and c != 3)
-            or (pt == "wk" and c != 4)
-            or (pt == "wq" and c != 3)
-        ):
-            continue
-        white_board[r * 91:(r + 1) * 91, c * 91:(c + 1) * 91] = cv2.resize(
-            cv2.imread(str(p)), (91, 91)
-        )
+        if pt in PIECE_TO_FEN and len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
+            par = (int(parts[1]) + int(parts[2])) % 2
+            by_sym_parity.setdefault(
+                (PIECE_TO_FEN[pt], par),
+                cv2.resize(cv2.imread(str(p)), (91, 91)),
+            )
+
+    start_board = chess.Board()
+    white_board = np.zeros((728, 728, 3), dtype=np.uint8)
+    for r in range(8):
+        for c in range(8):
+            par = (r + c) % 2
+            piece = start_board.piece_at(chess.square(c, 7 - r))
+            if piece is not None:
+                cell = by_sym_parity.get((piece.symbol(), par))
+                if cell is None:
+                    cell = by_sym_parity[(piece.symbol(), 1 - par)]
+            else:
+                cell = empty_l if par == 0 else empty_d
+            white_board[r * 91:(r + 1) * 91, c * 91:(c + 1) * 91] = cell
+
     if orientation == "white":
         return white_board
     black_board = np.zeros_like(white_board)
@@ -306,3 +315,47 @@ def test_compiled_templates_parity_and_recognize_board_auto_speed():
     avg_ms = (time.perf_counter() - started) * 1000.0 / runs
     assert out.board_fen == chess.STARTING_BOARD_FEN
     assert avg_ms < 25.0, f"recognize_board_auto too slow: {avg_ms:.2f} ms"
+
+
+def test_ensure_royal_templates_handles_black_calibration_and_parity_fallback(tmp_path):
+    import shutil
+    from core.capture import ensure_royal_templates
+
+    src_dir = TemplateRecognizer(preset="puzzle").directory
+    # Copy only Black-at-bottom royal filenames + standard pieces into tmp_path
+    black_dir = tmp_path / "black_cal"
+    black_dir.mkdir()
+    for p in src_dir.glob("*.png"):
+        name = p.name.lower()
+        if name in {"bk_0_3.png", "bq_0_4.png", "wk_7_3.png", "wq_7_4.png"}:
+            continue
+        if name == "bk_0_4.png":
+            shutil.copy2(p, black_dir / "bk_7_3.png")
+        elif name == "bq_0_3.png":
+            shutil.copy2(p, black_dir / "bq_7_4.png")
+        elif name == "wk_7_4.png":
+            shutil.copy2(p, black_dir / "wk_0_3.png")
+        elif name == "wq_7_3.png":
+            shutil.copy2(p, black_dir / "wq_0_4.png")
+        else:
+            shutil.copy2(p, black_dir / p.name)
+
+    ensure_royal_templates(black_dir)
+    for expected in ("bk_7_4.png", "bq_7_3.png", "wk_0_4.png", "wq_0_3.png"):
+        assert (black_dir / expected).exists()
+
+    rec = TemplateRecognizer(directory=black_dir, threshold=0.62, ambiguity_margin=0.01)
+    assert len(rec.compiled_templates) == 24
+    for parity in (0, 1):
+        assert len({ct.piece_type for ct in rec._compiled_by_parity[parity]}) == 12
+
+    # Even without empty_light/empty_dark, parity fallback must still keep all 12 piece types
+    no_empty_dir = tmp_path / "no_empty"
+    no_empty_dir.mkdir()
+    for p in black_dir.glob("*.png"):
+        if p.name.lower() in {"empty_light.png", "empty_dark.png", "bk_7_4.png", "bq_7_3.png", "wk_0_4.png", "wq_0_3.png"}:
+            continue
+        shutil.copy2(p, no_empty_dir / p.name)
+    rec_fallback = TemplateRecognizer(directory=no_empty_dir, threshold=0.62, ambiguity_margin=0.01)
+    for parity in (0, 1):
+        assert len({ct.piece_type for ct in rec_fallback._compiled_by_parity[parity]}) == 12

@@ -449,3 +449,45 @@ def test_compact_dark_layout_hidden_preset_and_collapsible_advanced(monkeypatch)
     panel.close()
 
 
+def test_control_panel_disables_main_board_arrows_when_overlay_unsupported(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(control_panel_module, "save_config", lambda cfg: dict(cfg))
+    panel = ControlPanelUI({"draw_on_main_board": True}, overlay_supported=False)
+    emitted = []
+    panel.toggle_arrows_requested.connect(lambda val: emitted.append(val))
+
+    assert panel.config["draw_on_main_board"] is False
+    assert panel.toggle_arrows_button.isEnabled() is False
+    assert "TẮT" in panel.toggle_arrows_button.text()
+
+    panel.trigger_toggle_arrows()
+    app.processEvents()
+    assert panel.config["draw_on_main_board"] is False
+    assert emitted == []
+
+    panel.close()
+
+
+def test_toggle_auto_move_button_and_shortcut(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(control_panel_module, "save_config", lambda cfg: dict(cfg))
+    panel = ControlPanelUI({"auto_move": False})
+    emitted = []
+    panel.auto_move_toggled.connect(lambda val: emitted.append(val))
+
+    assert panel.config["auto_move"] is False
+    assert "TẮT" in panel.auto_move_button.text()
+
+    panel.auto_move_button.click()
+    app.processEvents()
+    assert panel.config["auto_move"] is True
+    assert "BẬT" in panel.auto_move_button.text()
+    assert emitted[-1] is True
+
+    panel.trigger_toggle_auto_move()
+    app.processEvents()
+    assert panel.config["auto_move"] is False
+    assert "TẮT" in panel.auto_move_button.text()
+    assert emitted[-1] is False
+
+    panel.close()

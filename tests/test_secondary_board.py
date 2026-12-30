@@ -497,3 +497,66 @@ def test_secondary_board_last_move_variants_and_hidden_deferred_sync(monkeypatch
     board_ui.close_permanently()
 
 
+def test_coordinator_secondary_board_only_when_capture_exclusion_unsupported():
+    app = QApplication.instance() or QApplication([])
+    from main import AppCoordinator
+
+    class MockCapture:
+        orientation = "white"
+        bbox = {"left": 0, "top": 0, "width": 400, "height": 400}
+
+        def square_center(self, sq):
+            return (100, 100)
+
+    class MockTracker:
+        class State:
+            selected_side = "white"
+
+        state = State()
+        config = {"active_preset": "standard"}
+
+    class MockEngine:
+        def submit(self, rev, fen):
+            pass
+
+    class MockOverlayUnsupported:
+        capture_excluded = False
+
+        def __init__(self):
+            self.moves = []
+
+        def update_moves(self, drawing):
+            self.moves = list(drawing)
+
+        def clear_moves(self):
+            self.moves = []
+
+    class MockPanel:
+        config = {"suggest_for": "both", "draw_on_main_board": True}
+
+        def set_status(self, msg, healthy):
+            pass
+
+        def apply_detected_side(self, side):
+            pass
+
+    overlay = MockOverlayUnsupported()
+    secondary = SecondaryBoardUI()
+    coordinator = AppCoordinator(
+        MockCapture(), MockTracker(), MockEngine(), overlay, MockPanel(), secondary
+    )
+
+    coordinator.on_board_updated(1, chess.STARTING_FEN)
+    moves = [{"move": "e2e4", "score": "+0.35"}, {"move": "d2d4", "score": "+0.30"}]
+    coordinator.on_analysis_ready(1, moves)
+
+    assert overlay.moves == []
+    assert len(secondary.board_widget.moves) == 2
+
+    # Even if toggle_arrows(True) is triggered, main board overlay must remain empty
+    coordinator.on_toggle_arrows(True)
+    assert overlay.moves == []
+
+    secondary.close_permanently()
+
+

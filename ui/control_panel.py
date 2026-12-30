@@ -131,11 +131,15 @@ class ControlPanelUI(QWidget):
     toggle_visibility_requested = pyqtSignal()
     flip_orientation_requested = pyqtSignal(str)
     toggle_arrows_requested = pyqtSignal(bool)
+    auto_move_toggled = pyqtSignal(bool)
     exit_requested = pyqtSignal()
 
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, overlay_supported: bool = True):
         super().__init__()
         self.config = dict(config)
+        self.overlay_supported = bool(overlay_supported)
+        if not self.overlay_supported:
+            self.config["draw_on_main_board"] = False
         self.paused = False
         self.status_level = "idle"
         self.advanced_expanded = False
@@ -328,22 +332,36 @@ class ControlPanelUI(QWidget):
         toggles_row.addWidget(self.secondary_board_button, 1)
         layout.addLayout(toggles_row)
 
-        self.hide_button = QPushButton("👁 Ẩn giao diện [7]  ·  Gợi ý vẫn chạy")
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(6)
+
+        self.auto_move_button = QPushButton()
+        self.auto_move_button.setCursor(Qt.PointingHandCursor)
+        self.auto_move_button.setToolTip(
+            "Tự động di chuyển chuột theo tâm ô đi -> ô đích và click [Phím 2 hoặc Shift, ESC để dừng]"
+        )
+        self._update_auto_move_button(bool(self.config.get("auto_move", False)))
+
+        self.hide_button = QPushButton("👁 Ẩn giao diện [7]")
         self.hide_button.setCursor(Qt.PointingHandCursor)
+        self.hide_button.setToolTip("Ẩn giao diện [Phím 7] · Gợi ý vẫn chạy ngầm")
         self.hide_button.setStyleSheet(
             "QPushButton {"
             "background-color:#18181b;color:#a1a1aa;border:1px solid #27272a;"
-            "border-radius:6px;padding:6px;font-size:11px;"
+            "border-radius:6px;padding:5px 6px;font-size:11px;font-weight:600;"
             "}"
             "QPushButton:hover { background-color:#222226;color:#e4e4e7;border-color:#3f3f46; }"
         )
-        layout.addWidget(self.hide_button)
+        bottom_row.addWidget(self.auto_move_button, 1)
+        bottom_row.addWidget(self.hide_button, 1)
+        layout.addLayout(bottom_row)
 
         # Kết nối tín hiệu điều khiển
         self.resync_button.clicked.connect(self._resync)
         self.pause_button.clicked.connect(self._toggle_pause)
         self.flip_button.clicked.connect(self.trigger_flip_orientation)
         self.secondary_board_button.clicked.connect(self.trigger_secondary_board)
+        self.auto_move_button.clicked.connect(self.trigger_toggle_auto_move)
         self.hide_button.clicked.connect(self.trigger_toggle_visibility)
         self.toggle_arrows_button.clicked.connect(self.trigger_toggle_arrows)
         self.advanced_toggle_btn.clicked.connect(self.toggle_advanced_options)
@@ -359,6 +377,9 @@ class ControlPanelUI(QWidget):
         # Hotkeys khi Control Panel có focus
         self.shortcut_1 = QShortcut(QKeySequence("1"), self)
         self.shortcut_1.activated.connect(self.trigger_toggle_arrows)
+
+        self.shortcut_2 = QShortcut(QKeySequence("2"), self)
+        self.shortcut_2.activated.connect(self.trigger_toggle_auto_move)
 
         self.shortcut_3 = QShortcut(QKeySequence("3"), self)
         self.shortcut_3.activated.connect(self._resync)
@@ -442,6 +463,15 @@ class ControlPanelUI(QWidget):
             self.secondary_board_button.setStyleSheet(TOGGLE_OFF_STYLE)
 
     def _update_toggle_arrows_button(self, visible: bool) -> None:
+        if not self.overlay_supported:
+            self.toggle_arrows_button.setText("🎯 Mũi tên: TẮT (Win cũ)")
+            self.toggle_arrows_button.setToolTip(
+                "Windows bản hiện tại không hỗ trợ ẩn overlay khỏi ảnh chụp — dùng Bàn cờ phụ [Phím 8]"
+            )
+            self.toggle_arrows_button.setEnabled(False)
+            self.toggle_arrows_button.setStyleSheet(TOGGLE_OFF_STYLE)
+            return
+        self.toggle_arrows_button.setEnabled(True)
         if visible:
             self.toggle_arrows_button.setText("🎯 Mũi tên: ĐANG HIỆN [1]")
             self.toggle_arrows_button.setStyleSheet(TOGGLE_ON_STYLE)
@@ -449,8 +479,43 @@ class ControlPanelUI(QWidget):
             self.toggle_arrows_button.setText("🎯 Mũi tên: ĐANG ẨN [1]")
             self.toggle_arrows_button.setStyleSheet(TOGGLE_OFF_STYLE)
 
+    def _update_auto_move_button(self, enabled: bool) -> None:
+        if enabled:
+            self.auto_move_button.setText("⚡ Tự đi: BẬT [2·Shift]")
+            self.auto_move_button.setStyleSheet(TOGGLE_ON_STYLE)
+        else:
+            self.auto_move_button.setText("⚡ Tự đi: TẮT [2·Shift]")
+            self.auto_move_button.setStyleSheet(TOGGLE_OFF_STYLE)
+
+    def set_auto_move_enabled(self, enabled: bool, *, emit_status: bool = False) -> None:
+        new_val = bool(enabled)
+        self.config["auto_move"] = new_val
+        self._update_auto_move_button(new_val)
+        self._schedule_config_save()
+        self.auto_move_toggled.emit(new_val)
+        if emit_status:
+            status_txt = (
+                "Đã BẬT tự động đi quân [Phím 2 / Shift]"
+                if new_val
+                else "Đã TẮT tự động đi quân [Phím 2 / Shift]"
+            )
+            self.set_status(status_txt, True)
+
+    def trigger_toggle_auto_move(self) -> None:
+        """Bật / tắt tự động đi quân theo hướng chuột dịch chuyển."""
+        current = bool(self.config.get("auto_move", False))
+        self.set_auto_move_enabled(not current, emit_status=True)
+
     def trigger_toggle_arrows(self) -> None:
         """Bật / tắt hiển thị mũi tên gợi ý trên màn hình."""
+        if not self.overlay_supported:
+            self.config["draw_on_main_board"] = False
+            self._update_toggle_arrows_button(False)
+            self.set_status(
+                "Windows bản hiện tại không hỗ trợ vẽ trên bàn cờ chính — dùng Bàn cờ phụ [Phím 8]",
+                True,
+            )
+            return
         current = self.config.get("draw_on_main_board", True)
         new_val = not current
         self.config["draw_on_main_board"] = new_val
@@ -532,6 +597,7 @@ class ControlPanelUI(QWidget):
         self.config["multipv"] = self.multipv.value()
         self.config["suggest_for"] = self.suggest_for.currentData()
         self.config["draw_on_main_board"] = bool(self.config.get("draw_on_main_board", True))
+        self.config["auto_move"] = bool(self.config.get("auto_move", False))
         return self.config
 
     def _on_orientation_changed(self) -> None:

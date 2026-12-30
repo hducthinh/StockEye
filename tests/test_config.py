@@ -7,11 +7,13 @@ from core.config import DEFAULT_CONFIG, SCHEMA_VERSION, load_config, save_config
 from core.engine_logic import ChessEngine
 
 
-def test_default_engine_time_ms_is_1(tmp_path):
-    assert DEFAULT_CONFIG["engine_time_ms"] == 1
+def test_default_engine_time_ms_is_1000(tmp_path):
+    assert DEFAULT_CONFIG["engine_time_ms"] == 1000
+    assert DEFAULT_CONFIG["auto_move"] is False
     missing_path = tmp_path / "non_existent_config.json"
     cfg = load_config(missing_path)
-    assert cfg["engine_time_ms"] == 1
+    assert cfg["engine_time_ms"] == 1000
+    assert cfg["auto_move"] is False
 
 
 def test_legacy_config_is_migrated(tmp_path):
@@ -32,14 +34,14 @@ def test_legacy_config_is_migrated(tmp_path):
     assert "engine_disguise_name" not in config
 
 
-def test_legacy_config_missing_time_defaults_to_1ms(tmp_path):
+def test_legacy_config_missing_time_defaults_to_1000ms(tmp_path):
     path = tmp_path / "legacy_no_time.json"
     path.write_text(json.dumps({
         "player_color": "white",
         "threads": 1,
     }), encoding="utf-8")
     config = load_config(path)
-    assert config["engine_time_ms"] == 1
+    assert config["engine_time_ms"] == 1000
 
 
 def test_save_is_validated_and_round_trips(tmp_path):
@@ -53,9 +55,9 @@ def test_save_is_validated_and_round_trips(tmp_path):
     assert clamped_low["engine_time_ms"] == 1
     assert load_config(path)["engine_time_ms"] == 1
 
-    clamped_high = save_config({"engine_time_ms": 999}, path)
-    assert clamped_high["engine_time_ms"] == 500
-    assert load_config(path)["engine_time_ms"] == 500
+    clamped_high = save_config({"engine_time_ms": 9999}, path)
+    assert clamped_high["engine_time_ms"] == 5000
+    assert load_config(path)["engine_time_ms"] == 5000
 
 
 def test_board_presets_migrated_and_validated(tmp_path):
@@ -77,7 +79,7 @@ def test_board_presets_migrated_and_validated(tmp_path):
     assert saved["bbox"] == {"left": 400, "top": 150, "width": 450, "height": 450}
 
 
-def test_chess_engine_limit_uses_1ms_and_hash_config():
+def test_chess_engine_limit_uses_1000ms_and_hash_config():
     recorded_configs = []
     recorded_analyse = []
 
@@ -113,7 +115,7 @@ def test_chess_engine_limit_uses_1ms_and_hash_config():
 
     moves = engine.analyse(chess.STARTING_FEN)
     assert moves == [{"move": "e2e4", "score": "+0.25"}]
-    assert recorded_analyse[-1]["limit"] == chess.engine.Limit(time=0.001)
+    assert recorded_analyse[-1]["limit"] == chess.engine.Limit(time=1.0)
     assert recorded_analyse[-1]["multipv"] == 3
     assert recorded_analyse[-1]["game"] == 0
     assert recorded_analyse[-1]["info"] == (chess.engine.INFO_SCORE | chess.engine.INFO_PV)

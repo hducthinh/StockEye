@@ -60,7 +60,7 @@ class ChessEngine:
         self,
         fen: str,
         multipv: int = 3,
-        time_ms: int = 1,
+        time_ms: int = 1000,
         board: chess.Board | None = None,
         game_id: int = 0,
     ) -> list[dict]:

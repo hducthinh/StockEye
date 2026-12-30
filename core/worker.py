@@ -428,7 +428,7 @@ class EngineWorker(QThread):
         self._latest_revision = -1
         self._threads = max(1, int(config.get("threads", 1)))
         self._multipv = max(1, min(4, int(config.get("multipv", 3))))
-        self._time_ms = max(1, min(500, int(config.get("engine_time_ms", 1))))
+        self._time_ms = max(1, min(5000, int(config.get("engine_time_ms", 1000))))
 
     @staticmethod
     def _supports_extended_analyse(engine_obj) -> bool:
@@ -458,7 +458,7 @@ class EngineWorker(QThread):
         with self._lock:
             self._threads = max(1, int(threads))
             self._multipv = max(1, min(4, int(multipv)))
-            self._time_ms = max(1, min(500, int(time_ms)))
+            self._time_ms = max(1, min(5000, int(time_ms)))
 
     def stop(self) -> None:
         self.running = False

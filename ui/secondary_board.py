@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sys
 import chess
 import chess.svg
 from PyQt5.QtCore import QByteArray, QPointF, QRectF, Qt, pyqtSignal
@@ -542,6 +543,7 @@ class SecondaryBoardUI(QWidget):
     toggle_visibility_requested = pyqtSignal()
     toggle_arrows_requested = pyqtSignal()
     flip_orientation_requested = pyqtSignal()
+    auto_move_requested = pyqtSignal()
 
     def __init__(self, config: dict | None = None, control_panel: QWidget | None = None):
         super().__init__()
@@ -564,15 +566,18 @@ class SecondaryBoardUI(QWidget):
         self.board_widget = ChessBoardWidget(self)
         self.board_widget.show_arrows = sb_cfg.get("show_arrows", True)
 
-        # Phím tắt khi Bàn cờ phụ có focus
-        self.shortcut_1 = QShortcut(QKeySequence("1"), self)
-        self.shortcut_1.activated.connect(self.toggle_arrows_requested.emit)
-        self.shortcut_7 = QShortcut(QKeySequence("7"), self)
-        self.shortcut_7.activated.connect(self.toggle_visibility_requested.emit)
-        self.shortcut_8 = QShortcut(QKeySequence("8"), self)
-        self.shortcut_8.activated.connect(self.toggle_visibility)
-        self.shortcut_9 = QShortcut(QKeySequence("9"), self)
-        self.shortcut_9.activated.connect(self.flip_orientation_requested.emit)
+        # Phím tắt cục bộ chỉ dùng trên non-Windows (Windows đã có GlobalHotkeyListener toàn cục)
+        if sys.platform != "win32":
+            self.shortcut_1 = QShortcut(QKeySequence("1"), self)
+            self.shortcut_1.activated.connect(self.toggle_arrows_requested.emit)
+            self.shortcut_2 = QShortcut(QKeySequence("2"), self)
+            self.shortcut_2.activated.connect(self.auto_move_requested.emit)
+            self.shortcut_7 = QShortcut(QKeySequence("7"), self)
+            self.shortcut_7.activated.connect(self.toggle_visibility_requested.emit)
+            self.shortcut_8 = QShortcut(QKeySequence("8"), self)
+            self.shortcut_8.activated.connect(self.toggle_visibility)
+            self.shortcut_9 = QShortcut(QKeySequence("9"), self)
+            self.shortcut_9.activated.connect(self.flip_orientation_requested.emit)
 
         self._permanently_closed = False
         self._update_layout()
@@ -757,6 +762,12 @@ class SecondaryBoardUI(QWidget):
             self.raise_()
             self.activateWindow()
             self.visibility_changed.emit(True)
+
+    def keyPressEvent(self, event) -> None:
+        if Qt.Key_1 <= event.key() <= Qt.Key_9 or event.key() == Qt.Key_Escape:
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:
         """Khi người dùng nhấn nút X của cửa sổ, ẩn cửa sổ thay vì tắt ứng dụng."""

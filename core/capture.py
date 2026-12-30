@@ -48,10 +48,16 @@ def ensure_royal_templates(target_dir: Path) -> None:
         res[mask > 0] = src_img[mask > 0]
         cv2.imwrite(str(dst_path), res)
 
+    # White-at-bottom calibration
     _synth_opp("bk_0_4.png", empty_l, empty_d, "bk_0_3.png")
     _synth_opp("bq_0_3.png", empty_d, empty_l, "bq_0_4.png")
     _synth_opp("wk_7_4.png", empty_d, empty_l, "wk_7_3.png")
     _synth_opp("wq_7_3.png", empty_l, empty_d, "wq_7_4.png")
+    # Black-at-bottom calibration
+    _synth_opp("bk_7_3.png", empty_l, empty_d, "bk_7_4.png")
+    _synth_opp("bq_7_4.png", empty_d, empty_l, "bq_7_3.png")
+    _synth_opp("wk_0_3.png", empty_d, empty_l, "wk_0_4.png")
+    _synth_opp("wq_0_4.png", empty_l, empty_d, "wq_0_3.png")
 
 
 _KERNEL_3X3 = np.ones((3, 3), np.uint8)
@@ -428,9 +434,17 @@ class TemplateRecognizer:
                 )
             )
 
+        def _for_parity(parity: int) -> tuple[CompiledTemplate, ...]:
+            matched = [ct for ct in self.compiled_templates if ct.square_parity in (None, parity)]
+            present_types = {ct.piece_type for ct in matched}
+            missing_fallback = [
+                ct for ct in self.compiled_templates if ct.piece_type not in present_types
+            ]
+            return tuple(matched + missing_fallback)
+
         self._compiled_by_parity = {
-            0: tuple(ct for ct in self.compiled_templates if ct.square_parity in (None, 0)),
-            1: tuple(ct for ct in self.compiled_templates if ct.square_parity in (None, 1)),
+            0: _for_parity(0),
+            1: _for_parity(1),
             None: tuple(self.compiled_templates),
         }
 

@@ -29,10 +29,11 @@ DEFAULT_CONFIG = {
     "square_change_threshold": 0.08,
     "recognition_threshold": 0.65,
     "recognition_margin": 0.01,
-    "engine_time_ms": 1,
+    "engine_time_ms": 1000,
     "threads": 1,
     "multipv": 3,
     "draw_on_main_board": True,
+    "auto_move": False,
     "suggest_for": "mine",
     "secondary_board": {
         "enabled": False,
@@ -115,9 +116,10 @@ def _migrate(raw: dict) -> dict:
     elif "time_limit" in raw:
         time_ms = round(float(raw["time_limit"]) * 1000)
     else:
-        time_ms = 1
-    cfg["engine_time_ms"] = max(1, min(500, time_ms))
+        time_ms = 1000
+    cfg["engine_time_ms"] = max(1, min(5000, time_ms))
     cfg["draw_on_main_board"] = bool(raw.get("draw_on_main_board", True))
+    cfg["auto_move"] = bool(raw.get("auto_move", False))
     raw_sb = raw.get("secondary_board")
     if isinstance(raw_sb, dict):
         cfg["secondary_board"].update(raw_sb)
@@ -139,12 +141,14 @@ def validate_config(cfg: dict) -> dict:
     result["square_change_threshold"] = max(0.01, min(0.8, float(result["square_change_threshold"])))
     result["recognition_threshold"] = max(0.1, min(0.99, float(result["recognition_threshold"])))
     result["recognition_margin"] = max(0.0, min(0.5, float(result["recognition_margin"])))
-    result["engine_time_ms"] = max(1, min(500, int(result["engine_time_ms"])))
+    result["engine_time_ms"] = max(1, min(5000, int(result["engine_time_ms"])))
     result["threads"] = max(1, min(32, int(result["threads"])))
     result["multipv"] = max(1, min(4, int(result["multipv"])))
     for key in ("board_orientation", "selected_side"):
         if result[key] not in {"white", "black"}:
             result[key] = "white"
+    result["draw_on_main_board"] = bool(result.get("draw_on_main_board", True))
+    result["auto_move"] = bool(result.get("auto_move", False))
     if result.get("suggest_for") not in {"mine", "both", "white", "black"}:
         result["suggest_for"] = "mine"
 

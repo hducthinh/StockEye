@@ -186,17 +186,17 @@ def test_engine_worker_1ms_default_range_and_extended_analyse():
         def close(self):
             pass
 
-    # Default time_ms when omitted is 1 ms
+    # Default time_ms when omitted is 1000 ms
     worker = EngineWorker({"threads": 1, "multipv": 3}, engine_factory=ExtendedFakeEngine)
-    assert worker._time_ms == 1
+    assert worker._time_ms == 1000
 
-    # Clamping [1, 500] in update_settings
+    # Clamping [1, 5000] in update_settings
     worker.update_settings(threads=2, multipv=4, time_ms=0)
     assert worker._time_ms == 1
-    worker.update_settings(threads=2, multipv=4, time_ms=999)
-    assert worker._time_ms == 500
-    worker.update_settings(threads=1, multipv=3, time_ms=1)
-    assert worker._time_ms == 1
+    worker.update_settings(threads=2, multipv=4, time_ms=9999)
+    assert worker._time_ms == 5000
+    worker.update_settings(threads=1, multipv=3, time_ms=1000)
+    assert worker._time_ms == 1000
 
     ready = []
     worker.analysis_ready.connect(lambda rev, moves: ready.append((rev, moves)))
@@ -218,7 +218,7 @@ def test_engine_worker_1ms_default_range_and_extended_analyse():
     assert len(ready) == 1
     assert ready[0][0] == 5
     assert len(recorded_calls) == 1
-    assert recorded_calls[0]["time_ms"] == 1
+    assert recorded_calls[0]["time_ms"] == 1000
     assert recorded_calls[0]["multipv"] == 3
     assert recorded_calls[0]["board"] is b
     assert len(recorded_calls[0]["board"].move_stack) == 1
